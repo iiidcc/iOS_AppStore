@@ -1,0 +1,3 @@
+# Keep the reviewed deployment files byte-for-byte unchanged.
+* -text
+*.sh text eol=lf

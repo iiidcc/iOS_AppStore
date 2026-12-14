@@ -1,0 +1,1823 @@
+<?php
+// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive card-claim layout and configurable branding.
+// Upstream attribution and license notices are retained; see the distribution LICENSE.
+
+/**
+ * 卡密领取页面 - 用户前台自助领取卡密
+ * 
+ * @author Ning.Si
+ * @version 1.0.4
+ * @date 2026-02-13
+ */
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/includes/class.database.php';
+require_once __DIR__ . '/includes/class.cardkeyclaim.php';
+
+$db = Database::getInstance();
+$cardKeyClaim = new CardKeyClaim();
+
+$error = '';
+$success = '';
+$claimedCardKey = '';
+
+// 处理领取请求
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $batchId = intval($_POST['batch_id'] ?? 0);
+    $deviceUuid = $_POST['device_uuid'] ?? '';
+    $deviceName = $_POST['device_name'] ?? '';
+    $inputPassword = $_POST['claim_password'] ?? '';
+    
+    $batchInfo = $cardKeyClaim->getBatch($batchId);
+    
+    // 验证UDID格式 (8位十六进制-16位十六进制)
+    $udidPattern = '/^[a-fA-F0-9]{8}-[a-fA-F0-9]{16}$/';
+    
+    if (empty($batchId)) {
+        $error = '请选择领取活动';
+    } elseif (empty($deviceUuid)) {
+        $error = '请输入设备UDID';
+    } elseif (!preg_match($udidPattern, $deviceUuid)) {
+        $error = 'UDID格式不正确，正确格式如：00000000-0000000000000000';
+    } elseif (!empty($batchInfo['password']) && $inputPassword !== $batchInfo['password']) {
+        $error = '口令错误，请重新输入';
+    } else {
+        $result = $cardKeyClaim->claimCard($batchId, $deviceUuid, $deviceName);
+        
+        if ($result['success']) {
+            $success = '领取成功！';
+            $claimedCardKey = $result['card_key'];
+        } else {
+            $error = $result['message'];
+        }
+    }
+}
+
+$activeBatches = $cardKeyClaim->getActiveBatches();
+
+$siteSettings = [];
+$settingNames = ['site_title', 'frontend_title', 'icp_number', 'copyright', 'card_claim_enabled', 'sourceicon', 'name', 'site_description'];
+$placeholders = implode(',', array_fill(0, count($settingNames), '?'));
+$rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
+foreach ($rows as $row) {
+    $siteSettings[$row['name']] = $row['value'];
+}
+require_once __DIR__ . '/includes/xgp-brand.php';
+$xgpBrandIcon = xgpBrandIconUrl($siteSettings['sourceicon'] ?? '');
+$siteTitle = xgpBrandSetting($siteSettings, ['site_title', 'frontend_title', 'name'], '软件源');
+$frontendTitle = xgpBrandSetting($siteSettings, ['frontend_title', 'site_title', 'name'], '软件源');
+$siteDescription = $siteSettings['site_description'] ?? '';
+$icpNumber = $siteSettings['icp_number'] ?? '';
+$copyright = $siteSettings['copyright'] ?? '';
+$claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
+?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>卡密领取 - <?php echo htmlspecialchars($siteTitle); ?></title>
+    <link rel="stylesheet" href="assets/css/tailwind.css">
+    <link rel="stylesheet" href="assets/css/font-awesome.min.css">
+    <link rel="stylesheet" href="assets/css/style.css">
+<link rel="icon" href="<?= htmlspecialchars($xgpBrandIcon, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+<style id="xgp-front-design-20261212">
+/* Frontend presentation only. Inline after existing styles; page rules follow. */
+.xgp-front {
+    --xgp-bg: #f4f5f7;
+    --xgp-surface: #ffffff;
+    --xgp-text: #1f2933;
+    --xgp-muted: #606b7a;
+    --xgp-line: #e7eaf0;
+    --xgp-focus: #07505a;
+    --xgp-radius: 28px;
+    --xgp-shadow: 0 8px 30px rgba(32, 44, 77, 0.055);
+    --xgp-hero: linear-gradient(135deg, #ff6161, #7afffb);
+    --xgp-shortcut: linear-gradient(135deg, #7afffb, #ff6161);
+    --el-color-primary: #07505a;
+    --el-color-primary-light-3: #246873;
+    --el-color-primary-light-5: #8bb8bd;
+    --el-color-primary-light-7: #c4dddf;
+    --el-color-primary-light-8: #dceced;
+    --el-color-primary-light-9: #eef7f7;
+    --el-color-success: #14734f;
+    --el-color-danger: #b73440;
+    --el-color-info: #606b7a;
+    --el-text-color: #475362;
+    --el-text-color-primary: #1f2933;
+    --el-text-color-regular: #475362;
+    --el-text-color-secondary: #606b7a;
+    --el-border-color: #e7eaf0;
+    --el-border-color-light: #e7eaf0;
+    --el-bg-color: #ffffff;
+    --el-fill-color: #e8edf1;
+    --el-fill-color-light: #f3f5f7;
+    margin: 0;
+    min-width: 0;
+    min-height: 100vh;
+    background: var(--xgp-bg);
+    color: var(--xgp-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+.xgp-front *,
+.xgp-front *::before,
+.xgp-front *::after {
+    box-sizing: border-box;
+}
+
+.xgp-front button,
+.xgp-front input,
+.xgp-front select,
+.xgp-front textarea {
+    font: inherit;
+}
+
+.xgp-front button {
+    min-height: 44px;
+}
+
+.xgp-front a,
+.xgp-front button,
+.xgp-front input,
+.xgp-front select,
+.xgp-front textarea {
+    -webkit-tap-highlight-color: rgba(7, 80, 90, 0.14);
+}
+
+.xgp-front a:focus-visible,
+.xgp-front button:focus-visible,
+.xgp-front input:focus-visible,
+.xgp-front select:focus-visible,
+.xgp-front textarea:focus-visible,
+.xgp-front summary:focus-visible,
+.xgp-front [tabindex]:focus-visible {
+    outline: 3px solid var(--xgp-focus);
+    outline-offset: 4px;
+}
+
+.xgp-front .el-header {
+    margin: 0;
+    padding: 42px 24px 36px;
+    border: 0;
+    border-radius: 0 0 32px 32px;
+    background: var(--xgp-hero);
+    box-shadow: 0 8px 28px rgba(32, 44, 77, 0.06);
+}
+
+.xgp-front .el-header__content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 1160px;
+    height: auto;
+    margin: 0 auto;
+    padding: 0;
+    text-align: center;
+}
+
+.xgp-front .el-header__logo {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    max-width: 100%;
+    border-radius: 20px;
+    color: #1f2d35;
+    font-size: 40px;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.2;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front .xgp-brand-icon {
+    display: block;
+    flex: none;
+    width: 80px;
+    height: 80px;
+    border: 2px solid rgba(255, 255, 255, 0.75);
+    border-radius: 23px;
+    background: #fff;
+    box-shadow: 0 10px 26px rgba(51, 60, 85, 0.15);
+    object-fit: cover;
+}
+
+.xgp-front .xgp-hero-description {
+    max-width: 620px;
+    margin: 12px 0 0;
+    color: #1f2d35;
+    font-size: 16px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front .el-header__nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    max-width: 100%;
+    margin-top: 24px;
+}
+
+.xgp-front .el-header__nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 10px 21px;
+    border: 1px solid rgba(255, 255, 255, 0.8);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.8);
+    color: #25363e;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.4;
+    text-decoration: none;
+    transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.xgp-front .el-header__nav .fa {
+    color: inherit;
+    font-size: 15px;
+}
+
+.xgp-front .el-header__nav a[aria-current="page"] {
+    border-color: #253c43;
+    background: #253c43;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(37, 60, 67, 0.12);
+}
+
+.xgp-front .el-container {
+    width: calc(100% - 48px);
+    max-width: 1160px;
+    min-width: 0;
+    margin: 34px auto 0;
+    padding: 0;
+}
+
+.xgp-front .el-page-header {
+    margin-bottom: 24px;
+}
+
+.xgp-front .el-page-header__title {
+    color: var(--xgp-text);
+    font-size: 28px;
+    font-weight: 750;
+    letter-spacing: -0.025em;
+    line-height: 1.35;
+}
+
+.xgp-front .el-page-header__subtitle {
+    margin-top: 8px;
+    color: var(--xgp-muted);
+    font-size: 15px;
+    line-height: 1.7;
+}
+
+.xgp-front .el-card {
+    border-color: var(--xgp-line);
+    border-radius: var(--xgp-radius);
+    background: var(--xgp-surface);
+    box-shadow: var(--xgp-shadow);
+}
+
+.xgp-front .el-form-item__label {
+    margin-bottom: 9px;
+    color: #354453;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.5;
+}
+
+.xgp-front .el-form-item__label.is-required::before {
+    color: #b73440;
+}
+
+.xgp-front .el-input {
+    min-width: 0;
+}
+
+.xgp-front .el-input__inner,
+.xgp-front .el-select {
+    min-width: 0;
+    width: 100%;
+    height: 54px;
+    padding: 0 16px;
+    border: 1px solid #cbd3dd;
+    border-radius: 14px;
+    background: #fafbfc;
+    color: #263747;
+    font-size: 16px;
+    line-height: 1.5;
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.xgp-front .el-input__inner::placeholder {
+    color: #687585;
+    opacity: 1;
+}
+
+.xgp-front .el-input__icon {
+    left: 17px;
+    color: #627383;
+    font-size: 17px;
+    pointer-events: none;
+}
+
+.xgp-front .el-input__icon + .el-input__inner {
+    padding-left: 46px;
+}
+
+.xgp-front .el-input__inner:focus,
+.xgp-front .el-select:focus {
+    border-color: var(--xgp-focus);
+    outline: 3px solid rgba(7, 80, 90, 0.2);
+    outline-offset: 2px;
+    background: #fff;
+    box-shadow: none;
+}
+
+.xgp-front .el-input__inner:focus-visible,
+.xgp-front .el-select:focus-visible {
+    outline-color: var(--xgp-focus);
+}
+
+.xgp-front .el-button {
+    gap: 8px;
+    min-height: 48px;
+    padding: 11px 22px;
+    border-radius: 14px;
+    font-size: 16px;
+    line-height: 1.5;
+    font-weight: 600;
+    text-align: center;
+    white-space: normal;
+    transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.xgp-front .el-button--primary,
+.xgp-front .el-button--primary.is-round {
+    min-height: 52px;
+    padding: 12px 24px;
+    border-color: #253c43;
+    border-radius: 15px;
+    background: #253c43;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(37, 60, 67, 0.12);
+}
+
+.xgp-front .el-button--success {
+    border-color: #14734f;
+    background: #14734f;
+    color: #fff;
+}
+
+.xgp-front .el-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.xgp-front .el-alert {
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 22px;
+    padding: 16px 20px;
+    border-radius: 18px;
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.xgp-front .el-alert--error {
+    border-color: #f2ced2;
+    background: #fff1f3;
+    color: #a12a37;
+}
+
+.xgp-front .el-alert--success {
+    border-color: #cde9db;
+    background: #edf8f2;
+    color: #126545;
+}
+
+.xgp-front .el-alert > .fa,
+.xgp-front .el-alert__icon {
+    flex: none;
+    margin-top: 4px;
+    font-size: 17px;
+}
+
+.xgp-front .el-alert > div,
+.xgp-front .el-alert__content {
+    min-width: 0;
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front .el-footer {
+    width: calc(100% - 48px);
+    max-width: 1160px;
+    margin: 0 auto;
+    padding: 24px 0 30px;
+    color: #606b7a;
+    font-size: 13px;
+    line-height: 1.8;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front .el-footer a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    margin: 0;
+    border-radius: 6px;
+    color: inherit;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .xgp-front .el-header__nav a:not([aria-current="page"]):hover {
+        background: #fff;
+        color: #25363e;
+        box-shadow: 0 4px 12px rgba(32, 44, 77, 0.08);
+        transform: translateY(-1px);
+    }
+
+    .xgp-front .el-button--primary:hover {
+        border-color: #35545c;
+        background: #35545c;
+    }
+
+    .xgp-front .el-button--success:hover {
+        border-color: #115f43;
+        background: #115f43;
+    }
+}
+
+@media (max-width: 760px) {
+    .xgp-front .el-header {
+        padding: 32px 20px;
+        border-radius: 0 0 28px 28px;
+    }
+
+    .xgp-front .el-header__logo {
+        gap: 14px;
+        font-size: 32px;
+    }
+
+    .xgp-front .xgp-brand-icon {
+        width: 68px;
+        height: 68px;
+        border-radius: 20px;
+    }
+
+    .xgp-front .el-container,
+    .xgp-front .el-footer {
+        width: calc(100% - 36px);
+    }
+
+    .xgp-front .el-container {
+        margin-top: 28px;
+    }
+}
+
+@media (max-width: 560px) {
+    .xgp-front .el-header {
+        padding: 30px 16px 28px;
+    }
+
+    .xgp-front .el-header__logo {
+        gap: 12px;
+        font-size: 28px;
+        letter-spacing: -0.025em;
+    }
+
+    .xgp-front .xgp-brand-icon {
+        width: 64px;
+        height: 64px;
+        border-radius: 19px;
+    }
+
+    .xgp-front .xgp-hero-description {
+        max-width: 340px;
+        font-size: 15px;
+    }
+
+    .xgp-front .el-header__nav {
+        gap: 7px;
+        margin-top: 20px;
+    }
+
+    .xgp-front .el-header__nav a {
+        gap: 6px;
+        padding: 10px 13px;
+        font-size: 13px;
+    }
+
+    .xgp-front .el-header__nav .fa {
+        font-size: 14px;
+    }
+
+    .xgp-front .el-container,
+    .xgp-front .el-footer {
+        width: calc(100% - 32px);
+    }
+
+    .xgp-front .el-page-header__title {
+        font-size: 24px;
+    }
+
+    .xgp-front .el-page-header__subtitle {
+        font-size: 14px;
+    }
+
+    .xgp-front .el-alert {
+        padding: 15px 17px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .xgp-front *,
+    .xgp-front *::before,
+    .xgp-front *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+
+    .xgp-front .el-header__nav a:hover {
+        transform: none;
+    }
+}
+
+/* Frontend content skin. Load after the original styles; PHP and handlers stay intact. */
+.xgp-front.xgp-docs,
+.xgp-front.xgp-kami {
+    --el-color-primary: #07505a;
+    --el-color-success: #14734f;
+    --el-color-danger: #b73440;
+    --el-border-color: #e7eaf0;
+    --el-text-color: #475362;
+    --el-text-color-primary: #1f2933;
+    --xgp-content-shadow: 0 8px 30px rgba(32, 44, 77, .055);
+    --xgp-content-radius: 22px;
+    background: #f4f5f7;
+    color: #475362;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust: 100%;
+}
+
+.xgp-front.xgp-docs .el-container,
+.xgp-front.xgp-kami .el-container {
+    width: 100%;
+    min-width: 0;
+    max-width: 1160px;
+    margin: 0 auto;
+    padding: 28px 24px 40px;
+}
+
+.xgp-front.xgp-docs .el-container *,
+.xgp-front.xgp-kami .el-container * {
+    box-sizing: border-box;
+}
+
+.xgp-front.xgp-docs .el-container :is(a, button, input, select):focus-visible,
+.xgp-front.xgp-kami .el-container :is(a, button, input, select):focus-visible {
+    outline: 3px solid #147a83;
+    outline-offset: 4px;
+}
+
+.xgp-front.xgp-docs .el-button,
+.xgp-front.xgp-kami .el-button {
+    min-height: 48px;
+    max-width: 100%;
+    padding: 12px 22px !important;
+    border-radius: 14px !important;
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.5;
+    gap: 9px;
+    text-align: center;
+    text-decoration: none;
+    transition: background-color .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+
+.xgp-front.xgp-docs .el-button--primary,
+.xgp-front.xgp-kami .el-button--primary {
+    border-color: #07505a;
+    background: #07505a;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(7, 80, 90, .13);
+}
+
+.xgp-front.xgp-docs .el-button--primary:hover,
+.xgp-front.xgp-kami .el-button--primary:hover {
+    border-color: #063e46;
+    background: #063e46;
+    color: #fff;
+}
+
+.xgp-front.xgp-kami .el-button--success {
+    border-color: #14734f;
+    background: #14734f;
+    color: #fff;
+}
+
+.xgp-front.xgp-kami .el-button--success:hover {
+    border-color: #105c3f;
+    background: #105c3f;
+}
+
+.xgp-front.xgp-kami .el-button:disabled {
+    opacity: .6;
+    cursor: not-allowed;
+    box-shadow: none;
+}
+
+/* Documentation index and article hero. The article's original gradient is inline. */
+.xgp-front.xgp-docs .docs-header,
+.xgp-front.xgp-docs .el-container > div[style*="linear-gradient"] {
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 28px !important;
+    padding: 38px 32px !important;
+    border: 1px solid rgba(255, 255, 255, .7);
+    border-radius: var(--xgp-content-radius) !important;
+    background: linear-gradient(135deg, #ff6161, #7afffb) !important;
+    color: #17333c !important;
+    box-shadow: var(--xgp-content-shadow) !important;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-docs .docs-header::before {
+    background: radial-gradient(circle at 12% 0, rgba(255, 255, 255, .33), transparent 52%);
+}
+
+.xgp-front.xgp-docs .docs-header::after {
+    background: rgba(255, 255, 255, .16);
+}
+
+.xgp-front.xgp-docs .docs-header-icon {
+    width: 54px;
+    height: 54px;
+    margin-bottom: 14px;
+    border: 1px solid rgba(255, 255, 255, .8);
+    border-radius: 17px;
+    background: rgba(255, 255, 255, .6);
+    color: #07505a;
+    font-size: 25px;
+}
+
+.xgp-front.xgp-docs .docs-header h1,
+.xgp-front.xgp-docs .el-container > div[style*="linear-gradient"] > h1 {
+    margin-bottom: 10px !important;
+    color: #17333c;
+    font-size: clamp(26px, 3.4vw, 36px) !important;
+    line-height: 1.35;
+    font-weight: 750;
+    letter-spacing: -.5px;
+}
+
+.xgp-front.xgp-docs .docs-header p {
+    color: #28464d;
+    font-size: 15px;
+    line-height: 1.7;
+    font-weight: 500;
+    opacity: 1;
+}
+
+.xgp-front.xgp-docs .docs-header-stats {
+    gap: 48px;
+    margin-top: 22px;
+    padding-top: 20px;
+    border-color: rgba(23, 51, 60, .14);
+}
+
+.xgp-front.xgp-docs .docs-header-stat-value {
+    color: #17333c;
+    font-size: 23px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+}
+
+.xgp-front.xgp-docs .docs-header-stat-label {
+    margin-top: 5px;
+    color: #28464d;
+    font-size: 12px;
+    opacity: 1;
+}
+
+.xgp-front.xgp-docs .docs-search {
+    max-width: 600px;
+    margin-bottom: 22px;
+}
+
+.xgp-front.xgp-docs .docs-search input {
+    min-height: 54px;
+    padding: 14px 18px 14px 54px;
+    border: 1px solid #e0e5eb;
+    border-radius: 16px;
+    background: #fff;
+    color: #1f2933;
+    font-size: 16px;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-docs .docs-search input::placeholder {
+    color: #6b7683;
+}
+
+.xgp-front.xgp-docs .docs-search input:focus {
+    border-color: #147a83;
+    box-shadow: 0 0 0 4px rgba(20, 122, 131, .1);
+}
+
+.xgp-front.xgp-docs .docs-search button {
+    left: 5px;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    color: #5b6a76;
+}
+
+.xgp-front.xgp-docs .tabs {
+    gap: 10px;
+    margin-bottom: 26px;
+    flex-wrap: wrap;
+}
+
+.xgp-front.xgp-docs .tab-btn {
+    min-height: 44px;
+    padding: 10px 24px;
+    border: 1px solid #e1e6eb;
+    border-radius: 13px;
+    background: #fff;
+    color: #475362;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 3px 12px rgba(32, 44, 77, .025);
+}
+
+.xgp-front.xgp-docs .tab-btn:hover {
+    border-color: #93c7c8;
+    background: #f1fbfa;
+    color: #07505a;
+}
+
+.xgp-front.xgp-docs .tab-btn.active {
+    border-color: #07505a;
+    background: #07505a;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(7, 80, 90, .14);
+}
+
+.xgp-front.xgp-docs .docs-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    margin-bottom: 20px;
+}
+
+.xgp-front.xgp-docs .doc-card {
+    min-width: 0;
+    padding: 26px;
+    border: 1px solid #e7eaf0;
+    border-radius: var(--xgp-content-radius);
+    background: #fff;
+    box-shadow: var(--xgp-content-shadow);
+    overflow-wrap: anywhere;
+    transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+}
+
+.xgp-front.xgp-docs .doc-card::before {
+    height: 4px;
+    background: linear-gradient(90deg, #ff6161, #7afffb);
+}
+
+.xgp-front.xgp-docs .doc-card:hover {
+    transform: translateY(-3px);
+    border-color: #a1d5d2;
+    box-shadow: 0 14px 34px rgba(32, 44, 77, .09);
+}
+
+.xgp-front.xgp-docs .doc-card-icon {
+    width: 50px;
+    height: 50px;
+    border-radius: 16px;
+    background: #eaf8f5;
+    color: #07505a;
+    font-size: 24px;
+}
+
+.xgp-front.xgp-docs .doc-card[data-category="help"] .doc-card-icon {
+    background: #fff0eb;
+    color: #ad4942;
+}
+
+.xgp-front.xgp-docs .doc-card[data-category="guide"] .doc-card-icon {
+    background: #fff6e2;
+    color: #8f641b;
+}
+
+.xgp-front.xgp-docs .doc-card h3 {
+    margin-bottom: 12px;
+    color: #1f2933;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.55;
+}
+
+.xgp-front.xgp-docs .doc-card p {
+    color: #596673;
+    font-size: 14px;
+    line-height: 1.8;
+}
+
+.xgp-front.xgp-docs .doc-card .doc-meta {
+    gap: 10px;
+    margin-top: 4px;
+    padding-top: 16px;
+    border-top: 1px solid #edf0f3;
+    color: #65727f;
+    font-size: 12px;
+    flex-wrap: wrap;
+}
+
+.xgp-front.xgp-docs .doc-category {
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: #eef8f5;
+    color: #07505a;
+    font-weight: 600;
+}
+
+.xgp-front.xgp-docs .empty {
+    padding: 64px 24px;
+    border: 1px solid #e7eaf0;
+    border-radius: var(--xgp-content-radius);
+    background: #fff;
+    color: #596673;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-docs .empty i {
+    color: #739591;
+    font-size: 46px;
+    opacity: 1;
+}
+
+/* Reading view. Long preformatted content scrolls inside its own box. */
+.xgp-front.xgp-docs .el-container > div[style*="linear-gradient"] .doc-meta {
+    justify-content: center;
+    gap: 22px;
+    flex-wrap: wrap;
+    color: #28464d;
+    font-size: 13px;
+}
+
+.xgp-front.xgp-docs .breadcrumb {
+    min-width: 0;
+    margin: 0 0 22px;
+    color: #64717d;
+    font-size: 13px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-docs .breadcrumb a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 6px;
+    color: #07505a;
+    font-weight: 600;
+}
+
+.xgp-front.xgp-docs .doc-wrapper {
+    display: flex;
+    gap: 24px;
+    align-items: flex-start;
+}
+
+.xgp-front.xgp-docs .doc-sidebar {
+    flex: 0 0 246px;
+    min-width: 0;
+    order: 1;
+}
+
+.xgp-front.xgp-docs .doc-main {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+    order: 2;
+}
+
+.xgp-front.xgp-docs .sidebar-card {
+    border: 1px solid #e7eaf0;
+    border-radius: 18px;
+    background: #fff;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-docs .sidebar-card-header {
+    padding: 18px;
+    border-bottom: 1px solid #e4eeeb;
+    background: #edf8f4;
+    color: #07505a;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.xgp-front.xgp-docs .sidebar-item {
+    padding: 0;
+    border-color: #eef0f3;
+}
+
+.xgp-front.xgp-docs .sidebar-item a {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    padding: 13px 18px;
+    color: #475362;
+    font-size: 14px;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-docs .sidebar-item a:hover {
+    padding-left: 18px;
+    background: #f5faf8;
+    color: #07505a;
+}
+
+.xgp-front.xgp-docs .sidebar-item.active {
+    background: #eef8f5;
+}
+
+.xgp-front.xgp-docs .sidebar-item.active a {
+    color: #07505a;
+}
+
+.xgp-front.xgp-docs .sidebar-item.active::before {
+    background: #ff7770;
+}
+
+.xgp-front.xgp-docs .doc-content {
+    min-width: 0;
+    max-width: 100%;
+    margin-bottom: 24px !important;
+    padding: 32px 36px !important;
+    border: 1px solid #e7eaf0 !important;
+    border-radius: var(--xgp-content-radius) !important;
+    background: #fff !important;
+    color: #475362;
+    font-size: 15px;
+    line-height: 1.85;
+    overflow-wrap: anywhere;
+    box-shadow: var(--xgp-content-shadow) !important;
+}
+
+.xgp-front.xgp-docs .doc-content > :first-child {
+    margin-top: 0;
+}
+
+.xgp-front.xgp-docs .doc-content > :last-child {
+    margin-bottom: 0;
+}
+
+.xgp-front.xgp-docs .doc-content :is(h1, h2, h3, h4, h5, h6) {
+    color: #1f2933;
+    font-weight: 700;
+    line-height: 1.5;
+    scroll-margin-top: 100px;
+}
+
+.xgp-front.xgp-docs .doc-content h1 {
+    margin: 30px 0 18px;
+    font-size: 28px;
+}
+
+.xgp-front.xgp-docs .doc-content h2 {
+    margin: 30px 0 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #e7eee9;
+    font-size: 22px;
+}
+
+.xgp-front.xgp-docs .doc-content h3 {
+    font-size: 18px;
+}
+
+.xgp-front.xgp-docs .doc-content :is(p, li) {
+    color: #475362;
+    line-height: 1.85;
+}
+
+.xgp-front.xgp-docs .doc-content a {
+    color: #07505a;
+    text-decoration: underline;
+    text-decoration-color: #a8d6cf;
+    text-underline-offset: 3px;
+}
+
+.xgp-front.xgp-docs .doc-content a:hover {
+    color: #a34842;
+    text-decoration-color: currentColor;
+}
+
+.xgp-front.xgp-docs .doc-content code {
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: #f3f6f6;
+    color: #975044;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: .88em;
+}
+
+.xgp-front.xgp-docs .doc-content pre {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    margin: 18px 0;
+    padding: 20px;
+    border: 1px solid #263a45;
+    border-radius: 14px;
+    background: #1e2c35;
+    color: #f0f6f5;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    white-space: pre;
+    overflow-wrap: normal;
+    word-break: normal;
+    -webkit-overflow-scrolling: touch;
+}
+
+.xgp-front.xgp-docs .doc-content pre code {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1.75;
+    white-space: pre;
+    overflow-wrap: normal;
+    word-break: normal;
+}
+
+.xgp-front.xgp-docs .doc-content blockquote {
+    margin: 18px 0;
+    padding: 16px 20px;
+    border-left: 4px solid #79c7bb;
+    border-radius: 0 12px 12px 0;
+    background: #f0f9f6;
+    color: #375952;
+}
+
+.xgp-front.xgp-docs .doc-content blockquote p:last-child {
+    margin-bottom: 0;
+}
+
+.xgp-front.xgp-docs .doc-content table {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    margin: 20px 0;
+    border: 1px solid #dfe7e5;
+    border-radius: 12px;
+    border-spacing: 0;
+    border-collapse: collapse;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+.xgp-front.xgp-docs .doc-content table :is(th, td) {
+    min-width: 120px;
+    padding: 12px 16px;
+    border-color: #e4eae8;
+    color: #475362;
+    font-size: 14px;
+}
+
+.xgp-front.xgp-docs .doc-content table th {
+    background: #eff7f3;
+    color: #24544c;
+    font-weight: 650;
+}
+
+.xgp-front.xgp-docs .doc-content table tr:hover {
+    background: #f7faf9;
+}
+
+.xgp-front.xgp-docs .doc-content :is(img, video, iframe) {
+    max-width: 100%;
+    border-radius: 12px;
+}
+
+.xgp-front.xgp-docs .doc-content img {
+    height: auto;
+    border-color: #e7eaf0;
+}
+
+.xgp-front.xgp-docs .doc-content hr {
+    margin: 26px 0;
+    border: 0;
+    border-top: 1px solid #e7eaf0;
+}
+
+/* The 404 template has an unclassed inline-styled state card. */
+.xgp-front.xgp-docs .el-container > div[style*="60px 20px"] {
+    margin: 12px 0 30px;
+    padding: 64px 28px !important;
+    border: 1px solid #e7eaf0;
+    border-radius: var(--xgp-content-radius);
+    background: #fff;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-docs .el-container > div[style*="60px 20px"] > h1 {
+    color: #07505a !important;
+    font-size: clamp(64px, 12vw, 96px) !important;
+    font-weight: 750;
+    line-height: 1.15;
+    letter-spacing: -4px;
+}
+
+.xgp-front.xgp-docs .el-container > div[style*="60px 20px"] > p {
+    color: #596673 !important;
+    line-height: 1.8;
+}
+
+/* Card-key claim: form, batch details, success and unavailable states. */
+.xgp-front.xgp-kami .el-container {
+    max-width: 800px;
+}
+
+.xgp-front.xgp-kami .xgp-page-heading {
+    margin-bottom: 26px;
+    padding: 34px 28px;
+    border: 1px solid rgba(255, 255, 255, .7);
+    border-radius: var(--xgp-content-radius);
+    background: linear-gradient(135deg, #ff6161, #7afffb);
+    color: #17333c;
+    text-align: center;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-kami .xgp-page-heading h1 {
+    margin: 0 0 12px;
+    color: #17333c;
+    font-size: clamp(26px, 3.4vw, 34px);
+    font-weight: 750;
+    line-height: 1.35;
+    letter-spacing: -.5px;
+}
+
+.xgp-front.xgp-kami .xgp-page-heading p {
+    margin: 0;
+    color: #28464d;
+    font-size: 15px;
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-kami .el-card {
+    margin-bottom: 24px;
+    border: 1px solid #e7eaf0 !important;
+    border-radius: var(--xgp-content-radius);
+    background: #fff !important;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-kami .el-card:hover {
+    border-color: #e7eaf0;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-kami .el-card__header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 22px 28px;
+    border-bottom: 1px solid #e9efed;
+    background: #fff;
+}
+
+.xgp-front.xgp-kami .el-card__header > i {
+    display: inline-flex;
+    flex: 0 0 38px;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    border-radius: 12px;
+    background: #eef8f4;
+    color: #07505a !important;
+    font-size: 18px;
+}
+
+.xgp-front.xgp-kami .el-card__title {
+    color: #1f2933;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.xgp-front.xgp-kami .el-card__body {
+    padding: 28px;
+}
+
+.xgp-front.xgp-kami .el-card[style] .el-card__body {
+    padding-top: 18px;
+}
+
+.xgp-front.xgp-kami .el-card__body ul {
+    margin-left: 20px !important;
+    color: #596673 !important;
+    font-size: 14px !important;
+    line-height: 1.9 !important;
+}
+
+.xgp-front.xgp-kami .el-card__body li + li {
+    margin-top: 7px;
+}
+
+.xgp-front.xgp-kami .el-form-item {
+    min-width: 0;
+    margin-bottom: 22px;
+}
+
+.xgp-front.xgp-kami .el-form-item__label {
+    margin-bottom: 9px;
+    color: #344550;
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.xgp-front.xgp-kami .el-form-item small {
+    color: #66737f !important;
+    font-size: 12px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-kami .el-input {
+    min-width: 0;
+}
+
+.xgp-front.xgp-kami .el-input__inner,
+.xgp-front.xgp-kami .el-select {
+    width: 100%;
+    min-width: 0;
+    height: 52px;
+    min-height: 48px;
+    border: 1px solid #dfe5e9;
+    border-radius: 13px;
+    background: #fcfdfd;
+    color: #273b46;
+    font-size: 16px;
+    line-height: 1.5;
+    transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+.xgp-front.xgp-kami .el-input__inner {
+    padding-right: 14px;
+}
+
+.xgp-front.xgp-kami .el-input__icon + .el-input__inner,
+.xgp-front.xgp-kami .el-select {
+    padding-left: 44px !important;
+}
+
+.xgp-front.xgp-kami .el-select {
+    padding-right: 28px;
+    text-overflow: ellipsis;
+}
+
+.xgp-front.xgp-kami .el-input__icon {
+    left: 16px;
+    color: #70818b;
+    font-size: 16px;
+    pointer-events: none;
+}
+
+.xgp-front.xgp-kami .el-input__inner::placeholder {
+    color: #6c7a86;
+}
+
+.xgp-front.xgp-kami .el-input__inner:focus,
+.xgp-front.xgp-kami .el-select:focus {
+    border-color: #147a83;
+    box-shadow: 0 0 0 4px rgba(20, 122, 131, .1);
+    background: #fff;
+}
+
+.xgp-front.xgp-kami .el-input__inner:disabled,
+.xgp-front.xgp-kami .el-select:disabled {
+    background: #f0f3f4;
+    cursor: not-allowed;
+}
+
+.xgp-front.xgp-kami form > .el-button {
+    width: 100%;
+    min-height: 52px;
+    margin-top: 4px;
+    font-size: 16px;
+}
+
+.xgp-front.xgp-kami #batchInfo {
+    margin-bottom: 24px !important;
+    padding: 20px !important;
+    border: 1px solid #dceee7;
+    border-radius: 15px !important;
+    background: #f3faf6 !important;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-kami #batchInfo > div {
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.xgp-front.xgp-kami #batchInfo #batchName {
+    color: #24544c;
+    font-size: 15px;
+    font-weight: 700 !important;
+}
+
+.xgp-front.xgp-kami #batchType {
+    height: auto;
+    padding: 4px 10px;
+    border: 1px solid #d3e9de;
+    border-radius: 8px;
+    background: #e4f4e9;
+    color: #225c45;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.xgp-front.xgp-kami #batchDetails,
+.xgp-front.xgp-kami #progressText,
+.xgp-front.xgp-kami #remainingText {
+    color: #526f64 !important;
+    line-height: 1.7;
+}
+
+.xgp-front.xgp-kami .el-progress {
+    height: 8px;
+    margin: 14px 0;
+    border-radius: 999px;
+    background: #dfebe4;
+}
+
+.xgp-front.xgp-kami .el-progress-bar {
+    border-radius: inherit;
+    background: linear-gradient(90deg, #61a995, #a2d8c7);
+}
+
+.xgp-front.xgp-kami .el-alert {
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 22px;
+    padding: 17px 20px;
+    border-radius: 15px;
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+
+.xgp-front.xgp-kami .el-alert > i {
+    padding-top: 3px;
+    font-size: 18px;
+}
+
+.xgp-front.xgp-kami .el-alert--error {
+    border: 1px solid #f3d5d4;
+    background: #fff1ef;
+    color: #a23b3e;
+}
+
+.xgp-front.xgp-kami .el-alert--success {
+    border: 1px solid #d0e8da;
+    background: #edf8f0;
+    color: #236345;
+}
+
+.xgp-front.xgp-kami .el-result {
+    margin-bottom: 24px;
+    padding: 30px;
+    border: 1px solid #d8e8df;
+    border-radius: var(--xgp-content-radius);
+    background: #fff;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-kami .el-result__title {
+    margin-bottom: 14px;
+    color: #416b58;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.xgp-front.xgp-kami .el-result__content {
+    padding: 18px;
+    border: 1px dashed #bdd9c8;
+    border-radius: 12px;
+    background: #f4faf6;
+    color: #175c3d;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: 20px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+    user-select: all;
+}
+
+.xgp-front.xgp-kami .el-result + div {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.xgp-front.xgp-kami .el-result + div > .el-button {
+    margin: 0 !important;
+}
+
+.xgp-front.xgp-kami .el-empty {
+    margin: 8px 0 24px;
+    padding: 64px 28px;
+    border: 1px solid #e7eaf0;
+    border-radius: var(--xgp-content-radius);
+    background: #fff;
+    box-shadow: var(--xgp-content-shadow);
+}
+
+.xgp-front.xgp-kami .el-empty__icon {
+    width: 84px;
+    height: 84px;
+    margin-bottom: 24px;
+    border: 1px solid #e2eee9;
+    border-radius: 26px;
+    background: #eff8f4;
+    color: #5c9182;
+    font-size: 34px;
+}
+
+.xgp-front.xgp-kami .el-empty h3 {
+    color: #273b46;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.5;
+}
+
+.xgp-front.xgp-kami .el-empty p {
+    color: #65727f !important;
+    font-size: 14px;
+    line-height: 1.8;
+}
+
+@media (max-width: 1024px) {
+    .xgp-front.xgp-docs .docs-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .xgp-front.xgp-docs .doc-sidebar {
+        flex-basis: 215px;
+    }
+
+    .xgp-front.xgp-docs .doc-content {
+        padding: 26px !important;
+    }
+}
+
+@media (max-width: 768px) {
+    .xgp-front.xgp-docs .el-container,
+    .xgp-front.xgp-kami .el-container {
+        padding: 20px 16px 30px;
+    }
+
+    .xgp-front.xgp-docs .docs-header,
+    .xgp-front.xgp-docs .el-container > div[style*="linear-gradient"] {
+        padding: 28px 20px !important;
+        margin-bottom: 22px !important;
+        border-radius: 20px !important;
+    }
+
+    .xgp-front.xgp-docs .docs-header h1,
+    .xgp-front.xgp-docs .el-container > div[style*="linear-gradient"] > h1 {
+        font-size: 26px !important;
+    }
+
+    .xgp-front.xgp-docs .docs-header-stats {
+        gap: 38px;
+        margin-top: 18px;
+        padding-top: 16px;
+    }
+
+    .xgp-front.xgp-docs .docs-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    .xgp-front.xgp-docs .doc-card {
+        padding: 24px;
+        border-radius: 20px;
+    }
+
+    .xgp-front.xgp-docs .tabs {
+        justify-content: center;
+        gap: 8px;
+        padding-bottom: 0;
+    }
+
+    .xgp-front.xgp-docs .tab-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+    }
+
+    .xgp-front.xgp-docs .doc-wrapper {
+        flex-direction: column;
+        gap: 20px;
+    }
+
+    .xgp-front.xgp-docs .doc-main {
+        flex: auto;
+        width: 100%;
+        order: 1;
+    }
+
+    .xgp-front.xgp-docs .doc-sidebar {
+        flex: auto;
+        width: 100%;
+        order: 2;
+    }
+
+    .xgp-front.xgp-docs .doc-content {
+        padding: 24px 20px !important;
+        border-radius: 20px !important;
+        font-size: 15px;
+    }
+
+    .xgp-front.xgp-docs .doc-content pre {
+        padding: 16px;
+    }
+
+    .xgp-front.xgp-docs .doc-content h1 {
+        font-size: 24px;
+    }
+
+    .xgp-front.xgp-docs .doc-content h2 {
+        font-size: 21px;
+    }
+
+    .xgp-front.xgp-docs .breadcrumb {
+        margin-bottom: 16px;
+    }
+
+    .xgp-front.xgp-kami .xgp-page-heading {
+        padding: 28px 22px;
+        margin-bottom: 22px;
+        border-radius: 20px;
+    }
+
+    .xgp-front.xgp-kami .el-card__header {
+        padding: 22px;
+    }
+
+    .xgp-front.xgp-kami .el-card__body {
+        padding: 24px 22px;
+    }
+
+    .xgp-front.xgp-kami .el-result {
+        padding: 24px 20px;
+    }
+
+    .xgp-front.xgp-kami .el-result__content {
+        padding: 16px;
+        font-size: 18px;
+    }
+}
+
+@media (max-width: 380px) {
+    .xgp-front.xgp-docs .el-container,
+    .xgp-front.xgp-kami .el-container {
+        padding-right: 12px;
+        padding-left: 12px;
+    }
+
+    .xgp-front.xgp-kami .el-card__body {
+        padding-right: 16px;
+        padding-left: 16px;
+    }
+
+    .xgp-front.xgp-kami #batchInfo {
+        padding: 16px !important;
+    }
+
+    .xgp-front.xgp-kami .el-result + div > .el-button {
+        width: 100% !important;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .xgp-front.xgp-docs .el-container *,
+    .xgp-front.xgp-docs .el-container *::before,
+    .xgp-front.xgp-docs .el-container *::after,
+    .xgp-front.xgp-kami .el-container *,
+    .xgp-front.xgp-kami .el-container *::before,
+    .xgp-front.xgp-kami .el-container *::after {
+        transition: none !important;
+        animation: none !important;
+    }
+
+    .xgp-front.xgp-docs .doc-card:hover {
+        transform: none;
+    }
+}
+
+</style>
+</head>
+<body class="xgp-front xgp-kami">
+    <header class="el-header">
+        <div class="el-header__content">
+            <a href="/" class="el-header__logo">
+                <img class="xgp-brand-icon" src="<?= htmlspecialchars($xgpBrandIcon, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" alt="" width="72" height="72">
+                <?php echo htmlspecialchars($frontendTitle); ?>
+            </a>
+            <?php if (trim((string)$siteDescription) !== ''): ?><p class="xgp-hero-description"><?= htmlspecialchars($siteDescription, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+<nav class="el-header__nav" aria-label="网站导航">
+                <a href="/"><i class="fa fa-key"></i> 卡密激活</a>
+                <a href="/app.php"><i class="fa fa-th-large"></i> 应用中心</a>
+                <a href="/docs.php"><i class="fa fa-book"></i> 文档</a>
+            </nav>
+        </div>
+    </header>
+
+    <div class="el-container">
+        <div class="xgp-page-heading"><h1>领取卡密</h1><p>选择活动并填写设备信息，领取后可返回首页激活</p></div>
+
+        <?php if ($error): ?>
+        <div class="el-alert el-alert--error">
+            <i class="fa fa-exclamation-circle"></i>
+            <div><?php echo $error; ?></div>
+        </div>
+        <?php endif; ?>
+
+        <?php if ($success): ?>
+        <div class="el-alert el-alert--success">
+            <i class="fa fa-check-circle"></i>
+            <div><?php echo $success; ?></div>
+        </div>
+
+        <div class="el-result">
+            <div class="el-result__title">您的卡密</div>
+            <div class="el-result__content" id="claimedCardKey"><?php echo htmlspecialchars($claimedCardKey); ?></div>
+        </div>
+
+        <div style="text-align: center; margin-bottom: 20px;">
+            <button onclick="copyCardKey()" class="el-button el-button--success" style="margin-right: 10px;">
+                <i class="fa fa-copy"></i> 复制卡密
+            </button>
+            <a href="/kami.php" class="el-button el-button--primary" style="width: auto; text-decoration: none;">
+                <i class="fa fa-refresh"></i> 再领一张
+            </a>
+        </div>
+
+        <?php elseif ($claimEnabled !== '1'): ?>
+        <div class="el-empty">
+            <div class="el-empty__icon"><i class="fa fa-pause-circle"></i></div>
+            <h3>卡密领取功能已暂停</h3>
+            <p style="color: #909399; margin-top: 10px;">请稍后再来或联系管理员</p>
+        </div>
+
+        <?php elseif (empty($activeBatches)): ?>
+        <div class="el-empty">
+            <div class="el-empty__icon"><i class="fa fa-inbox"></i></div>
+            <h3>暂无可用领取活动</h3>
+            <p style="color: #909399; margin-top: 10px;">请稍后再来或联系管理员</p>
+        </div>
+
+        <?php else: ?>
+        <div class="el-card">
+            <div class="el-card__header">
+                <i class="fa fa-ticket" style="color: var(--el-color-primary);"></i>
+                <span class="el-card__title">领取卡密</span>
+            </div>
+            <div class="el-card__body">
+                <form method="POST" action="" aria-label="卡密领取">
+                    <div class="el-form-item">
+                        <label for="batchSelect" class="el-form-item__label is-required">选择领取活动</label>
+                        <div class="el-input">
+                            <i class="fa fa-ticket el-input__icon"></i>
+                            <select name="batch_id" id="batchSelect" required class="el-select" style="padding-left: 35px;" onchange="updateBatchInfo()">
+                                <option value="">请选择活动</option>
+                                <?php foreach ($activeBatches as $batch): 
+                                    $remaining = $batch['total_count'] - $batch['used_count'];
+                                ?>
+                                <option value="<?php echo $batch['id']; ?>" 
+                                        data-total="<?php echo $batch['total_count']; ?>"
+                                        data-used="<?php echo $batch['used_count']; ?>"
+                                        data-remaining="<?php echo $remaining; ?>"
+                                        data-type="<?php echo CardKeyClaim::getTypeName($batch['batch_type']); ?>"
+                                        data-days="<?php echo $batch['expire_days']; ?>"
+                                        data-remark="<?php echo htmlspecialchars($batch['remark']); ?>"
+                                        data-password="<?php echo htmlspecialchars($batch['password'] ?? ''); ?>">
+                                    <?php echo htmlspecialchars($batch['batch_name']); ?> (剩余<?php echo $remaining; ?>张)
+                                </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="batchInfo" class="hidden" style="background: #f5f7fa; border-radius: 4px; padding: 15px; margin-bottom: 18px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                            <span style="font-weight: 500;" id="batchName">-</span>
+                            <span class="el-tag" id="batchType">-</span>
+                        </div>
+                        <div style="font-size: 13px; color: #909399; margin-bottom: 10px;" id="batchDetails">-</div>
+                        <div class="el-progress">
+                            <div class="el-progress-bar" id="progressFill" style="width: 0%"></div>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; font-size: 12px; color: #909399;">
+                            <span id="progressText">0/0</span>
+                            <span id="remainingText">剩余 0 张</span>
+                        </div>
+                    </div>
+
+                    <div id="passwordField" class="el-form-item hidden">
+                        <label for="xgp-claim-password" class="el-form-item__label is-required">领取口令</label>
+                        <div class="el-input">
+                            <i class="fa fa-lock el-input__icon"></i>
+                            <input type="text" name="claim_password" id="xgp-claim-password" class="el-input__inner" placeholder="请输入领取口令">
+                        </div>
+                    </div>
+
+                    <div class="el-form-item">
+                        <label for="xgp-device-uuid" class="el-form-item__label is-required">设备UDID</label>
+                        <div class="el-input">
+                            <i class="fa fa-mobile el-input__icon"></i>
+                            <input type="text" name="device_uuid" id="xgp-device-uuid" class="el-input__inner" 
+                                   placeholder="00000000-0000000000000000"
+                                   pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{16}"
+                                   required>
+                        </div>
+                        <small style="color: #909399; margin-top: 5px; display: block;">格式: 00000000-0000000000000000</small>
+                    </div>
+
+                    <div class="el-form-item">
+                        <label for="xgp-device-name" class="el-form-item__label">设备名称 <small style="color: #909399; font-weight: normal;">(可选)</small></label>
+                        <div class="el-input">
+                            <i class="fa fa-tag el-input__icon"></i>
+                            <input type="text" name="device_name" id="xgp-device-name" class="el-input__inner" placeholder="如: iPhone 14 Pro">
+                        </div>
+                    </div>
+
+                    <button type="submit" class="el-button el-button--primary">
+                        <i class="fa fa-gift"></i> 立即领取
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <div class="el-card" style="background: #ecf5ff; border-color: #d9ecff;">
+            <div class="el-card__header">
+                <i class="fa fa-info-circle" style="color: var(--el-color-primary);"></i>
+                <span class="el-card__title">领取说明</span>
+            </div>
+            <div class="el-card__body">
+                <ul style="margin-left: 20px; color: #606266; font-size: 14px; line-height: 1.8;">
+                    <li>请选择可用的领取活动</li>
+                    <li>输入正确的设备UDID（格式: 8位-16位十六进制）</li>
+                    <li>领取成功后请立即复制保存卡密</li>
+                    <li>卡密一经领取无法重复获取</li>
+                </ul>
+            </div>
+        </div>
+        <?php endif; ?>
+    </div>
+
+    <footer class="el-footer">
+        <?php if ($icpNumber || $copyright): ?>
+        <div style="margin-top: 15px; line-height: 1.8;">
+            <?php if ($icpNumber): ?><div><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: none; transition: color 0.3s ease;" onmouseover="this.style.color='var(--el-color-primary)'" onmouseout="this.style.color='inherit'"><?php echo htmlspecialchars($icpNumber); ?></a></div><?php endif; ?>
+            <?php if ($copyright): ?><div><?php echo htmlspecialchars($copyright); ?></div><?php endif; ?>
+        </div>
+        <?php endif; ?>
+    </footer>
+
+    <script src="assets/js/kami.js"></script>
+    <script>console.log("\n %c Ning.Si软件源管理系统 %c by Ning.Si | https://github.com/XooUooX/iOS_AppStore ", "color:#fff;background:#409EFF;padding:5px 0;", "color:#eee;background:#444;padding:5px 10px;");</script>
+</body>
+</html>
