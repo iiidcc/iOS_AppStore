@@ -4,6 +4,14 @@
 
 [**下载完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [查看发布说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
 
+| 首页与卡密激活 | 应用中心 | 订阅源管理 |
+| :---: | :---: | :---: |
+| [![首页与卡密激活][home]][home] | [![应用中心][catalog]][catalog] | [![订阅源管理][admin]][admin] |
+
+[home]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/home.png
+[catalog]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/catalog.png
+[admin]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/admin.png
+
 ## 宝塔安装
 
 1. **建站**　在宝塔添加 PHP 8.x 网站，绑定域名并开启 HTTPS。新建一个本机 MySQL 或 MariaDB 空数据库，记下库名、用户名和密码。
