@@ -24,6 +24,21 @@
 | 数据库 | 同一台服务器上的 MySQL 或 MariaDB，支持 InnoDB 和 `utf8mb4` |
 | 目录权限 | 安装时 PHP 可写网站根目录、会话目录和临时目录 |
 
+### 🌤️ 服务器推荐 · 雨云香港三区
+
+**免备案 · 极速三网 · 不限流量 · 年付 7 折**
+
+<p align="center">
+  <a href="https://www.rainyun.com/NTc3NDY3_"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-entry.png" width="208" alt="雨云香港三区 KVM 入门版，1 核 1 GB，¥25/月起，点击购买（推广）"></a>&nbsp;
+  <a href="https://www.rainyun.com/NTc3NDY3_"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-standard.png" width="208" alt="雨云香港三区 KVM 标配版，2 核 2 GB，¥33/月起，点击购买（推广）"></a>&nbsp;
+  <a href="https://www.rainyun.com/NTc3NDY3_"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-plus.png" width="208" alt="雨云香港三区 KVM 中配版，2 核 4 GB，¥48/月起，点击购买（推广）"></a>
+</p>
+
+消费按[会员等级](https://www.rainyun.com/docs/platform/expense/vip)返积分。基础用户返 **10%**，完成实名认证并升至 **V 级会员** 后再购买返 **20%**。<br>
+绑定支付宝后，满 **60,000 积分（30 元）** 即可[申请提现](https://www.rainyun.com/docs/platform/reward/withdraw)，审核通过后到账。
+
+**选购路径**：登录后进入控制台 → 云产品 → 云服务器 → 亚太地区 → 中国香港 → 极速三网（三区）
+
 ### 🧩 PHP 扩展
 
 | 用途 | 需要启用的 PHP 8.x 扩展 |
