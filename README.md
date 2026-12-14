@@ -14,6 +14,18 @@
 
 ## 宝塔安装
 
+### 🖥️ 运行环境
+
+| 项目 | 要求 |
+| --- | --- |
+| Web 服务器 | Nginx 或 Apache，网站运行目录选 `/`，默认首页设为 `index.php` |
+| 域名与证书 | 域名已解析到服务器，公网安装前开启 HTTPS |
+| PHP | PHP 8.x，扩展见下表 |
+| 数据库 | 同一台服务器上的 MySQL 或 MariaDB，支持 InnoDB 和 `utf8mb4` |
+| 目录权限 | 安装时 PHP 可写网站根目录、会话目录和临时目录 |
+
+### 🧩 PHP 扩展
+
 | 用途 | 需要启用的 PHP 8.x 扩展 |
 | --- | --- |
 | **安装必需** | `PDO`、`pdo_mysql`、`session`、`ctype`、`filter` |
@@ -22,16 +34,18 @@
 
 > 缺少扩展时，进入宝塔「软件商店 → 已安装 → 本站使用的 PHP 版本 → 设置 → 安装扩展」，按提示补齐后刷新安装页。PHP 8.x 已内置 `json`，无需另装。
 
-1. **建站**　在宝塔添加 PHP 8.x 网站，绑定域名并开启 HTTPS。新建一个本机 MySQL 或 MariaDB 空数据库，记下库名、用户名和密码。
-2. **解压**　将完整安装包解压到网站根目录，运行目录选 `/`。确认根目录下能直接看到 `index.php`、`install.php` 和 `admin/`，默认首页设为 `index.php`。
-3. **安装**　打开域名，填写数据库信息，核对站点地址，创建管理员账号，点击「安装并创建站点」。
+### 🚀 安装步骤
+
+1. **建站**　在宝塔新建 PHP 网站，绑定域名并开启 HTTPS。创建本机空数据库和专用账号，记下库名、用户名和密码。
+2. **解压**　将完整安装包解压到网站根目录，确认能直接看到 `index.php`、`install.php` 和 `admin/`。
+3. **安装**　打开域名，填写数据库信息（默认 `127.0.0.1:3306`），核对站点地址，创建管理员账号，点击「安装并创建站点」。
 
 安装完成后，点击「登录管理后台」，或访问 `https://你的域名/admin/login.php`。
 
 <details>
-<summary><strong>可选：自动同步订阅源</strong></summary>
+<summary><strong>⏱️ 自动同步订阅源（可选）</strong></summary>
 
-在宝塔「计划任务」中添加一条 **Shell 脚本**，建议每小时执行一次，所有订阅源共用。
+确认命令行 PHP 也使用 8.x 并启用 `curl`。在宝塔「计划任务」中添加一条 **Shell 脚本**，建议每小时执行一次，所有订阅源共用。
 
 ```sh
 /bin/sh "/www/wwwroot/你的域名/alt-sync/run.sh"
@@ -40,6 +54,37 @@
 请把引号内的示例改为本站 `alt-sync/run.sh` 的实际绝对路径。
 
 </details>
+
+## 📁 目录结构
+
+完整安装包直接解压到网站根目录：
+
+```text
+网站根目录/
+├── admin/              管理后台
+│   └── login.php       后台登录
+├── alt-sync/           订阅同步程序
+│   └── run.sh          宝塔计划任务入口
+├── appstore/           软件源访问入口 /appstore/
+├── assets/             样式、脚本和字体
+├── includes/           公共功能和数据库操作
+├── uploads/            随包提供的默认图标
+├── index.php           首页与卡密激活
+├── app.php             应用中心
+├── appstore.php        软件源内容生成
+├── api.php             卡密激活与设备验证接口
+├── kami.php            卡密领取
+├── udid.php            在线获取 UDID
+├── docs.php            帮助文档
+├── install.php         网页安装向导
+├── install.sql         安装向导使用的建表脚本
+├── version.txt         版本号
+├── README.md           安装说明
+├── LICENSE             开源协议
+└── NOTICE.md           来源与第三方声明
+```
+
+安装成功后，根目录会自动生成 `config.php`（站点配置）和 `install.lock`（安装锁），无需手动创建。
 
 ---
 
