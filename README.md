@@ -1,6 +1,6 @@
 # iOS 软件源管理系统
 
-搭建自己的 iOS 软件源，支持按需订阅、自动同步、卡密激活和在线获取 UDID。
+搭建自己的 iOS 软件源，支持按需订阅、自动同步和卡密激活。领取卡密和激活时均可在 iPhone 或 iPad 的 Safari 中获取并自动填写 UDID。
 
 [**下载完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [查看发布说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
 

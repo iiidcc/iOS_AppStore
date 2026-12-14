@@ -1,5 +1,5 @@
 <?php
-// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive card-claim layout and configurable branding.
+// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive card claims, branding and opt-in UDID fill.
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 
 /**
@@ -12,6 +12,8 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/class.database.php';
 require_once __DIR__ . '/includes/class.cardkeyclaim.php';
+require_once __DIR__ . '/includes/xgp-origin.php';
+header('Cache-Control: private, no-store, max-age=0');
 
 $db = Database::getInstance();
 $cardKeyClaim = new CardKeyClaim();
@@ -19,25 +21,28 @@ $cardKeyClaim = new CardKeyClaim();
 $error = '';
 $success = '';
 $claimedCardKey = '';
+$batchId = 0;
+$deviceUuid = '';
+$deviceName = '';
 
 // 处理领取请求
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $batchId = intval($_POST['batch_id'] ?? 0);
-    $deviceUuid = $_POST['device_uuid'] ?? '';
-    $deviceName = $_POST['device_name'] ?? '';
+    $deviceUuid = is_string($_POST['device_uuid'] ?? null) ? trim($_POST['device_uuid']) : '';
+    $deviceName = is_string($_POST['device_name'] ?? null) ? $_POST['device_name'] : '';
     $inputPassword = $_POST['claim_password'] ?? '';
     
     $batchInfo = $cardKeyClaim->getBatch($batchId);
     
-    // 验证UDID格式 (8位十六进制-16位十六进制)
-    $udidPattern = '/^[a-fA-F0-9]{8}-[a-fA-F0-9]{16}$/';
+    // Accept the same identifiers as the activation form and profile service.
+    $udidPattern = '/\A(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})\z/i';
     
     if (empty($batchId)) {
         $error = '请选择领取活动';
     } elseif (empty($deviceUuid)) {
         $error = '请输入设备UDID';
     } elseif (!preg_match($udidPattern, $deviceUuid)) {
-        $error = 'UDID格式不正确，正确格式如：00000000-0000000000000000';
+        $error = '请填写 8 位-16 位或旧设备的 40 位十六进制 UDID。';
     } elseif (!empty($batchInfo['password']) && $inputPassword !== $batchInfo['password']) {
         $error = '口令错误，请重新输入';
     } else {
@@ -55,7 +60,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $activeBatches = $cardKeyClaim->getActiveBatches();
 
 $siteSettings = [];
-$settingNames = ['site_title', 'frontend_title', 'icp_number', 'copyright', 'card_claim_enabled', 'sourceicon', 'name', 'site_description'];
+$settingNames = ['site_title', 'frontend_title', 'icp_number', 'copyright', 'card_claim_enabled', 'sourceicon', 'name', 'site_description', 'udid_enabled'];
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
 $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
 foreach ($rows as $row) {
@@ -69,6 +74,8 @@ $siteDescription = $siteSettings['site_description'] ?? '';
 $icpNumber = $siteSettings['icp_number'] ?? '';
 $copyright = $siteSettings['copyright'] ?? '';
 $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
+$udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
+    && ($siteSettings['udid_enabled'] ?? '1') === '1' && xgpUdidAvailable();
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -76,6 +83,9 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>卡密领取 - <?php echo htmlspecialchars($siteTitle); ?></title>
+    <?php if ($udidEnabled): ?>
+    <script src="assets/js/udid.js?v=20261215-1" defer></script>
+    <?php endif; ?>
     <link rel="stylesheet" href="assets/css/tailwind.css">
     <link rel="stylesheet" href="assets/css/font-awesome.min.css">
     <link rel="stylesheet" href="assets/css/style.css">
@@ -1335,6 +1345,103 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
     font-size: 16px;
 }
 
+/* Keep the action inside the input outline, with a separate, shrinkable text field. */
+.xgp-kami .udid-field [hidden] { display: none !important; }
+.xgp-kami .udid-line, .xgp-kami .udid-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+}
+.xgp-kami .udid-line { justify-content: space-between; margin-bottom: 9px; }
+.xgp-front.xgp-kami .udid-line .el-form-item__label { margin: 0; }
+.xgp-kami .udid-prefs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #47596b;
+    font-size: 13px;
+    cursor: pointer;
+}
+.xgp-kami .udid-prefs input { width: 16px; height: 16px; margin: 0; accent-color: var(--xgp-focus); }
+.xgp-kami .udid-input {
+    display: flex;
+    align-items: center;
+    border: 1px solid #dfe5e9;
+    border-radius: 13px;
+    background: #fcfdfd;
+}
+.xgp-kami .udid-input:focus-within {
+    border-color: #147a83;
+    box-shadow: 0 0 0 4px rgba(20, 122, 131, .1);
+    background: white;
+}
+.xgp-front.xgp-kami .el-container .udid-input input.el-input__inner {
+    flex: 1 1 0%;
+    height: 52px;
+    padding-right: 8px;
+    border: 0;
+    outline: none;
+    box-shadow: none;
+    background: transparent;
+}
+.xgp-kami .udid-actions { padding: 4px 4px 4px 0; flex: none; }
+.xgp-kami .udid-get, .xgp-kami .udid-guide button {
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 15px;
+    background: #08756f;
+    color: white;
+    font-size: 14px;
+    font-weight: 650;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.xgp-kami .udid-get:hover, .xgp-kami .udid-get[aria-expanded="true"] { background: #07505a; }
+.xgp-kami .udid-tools { justify-content: flex-end; }
+.xgp-kami .udid-link {
+    min-height: 36px;
+    padding: 4px 0;
+    background: transparent;
+    border: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: #07505a;
+    cursor: pointer;
+}
+.xgp-kami .udid-link:hover { text-decoration: underline; }
+.xgp-kami .udid-guide {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 16px;
+    margin-top: 12px;
+    background: #eef6ff;
+    border: 1px solid #b8d7fa;
+    border-radius: 13px;
+    color: #24476b;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+.xgp-kami .udid-guide i { font-size: 23px; color: #126ace; }
+.xgp-kami .udid-guide strong { color: #104e90; }
+.xgp-kami .udid-guide p { margin: 0; }
+.xgp-kami .udid-guide button { margin-left: auto; background: #105da8; }
+.xgp-kami .udid-guide button:hover { background: #104e90; }
+.xgp-kami .udid-note { margin: 6px 0 0; font-size: 14px; color: #07505a; overflow-wrap: anywhere; }
+.xgp-kami .udid-note:empty { display: none; }
+.xgp-kami .udid-error { color: var(--el-color-danger); }
+.xgp-kami .udid-complete { display: block; font-family: monospace; }
+@media (max-width: 700px) {
+    .xgp-kami .udid-guide { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: 10px; padding: 12px; }
+    .xgp-kami .udid-guide button { grid-column: 1 / -1; width: 100%; white-space: normal; }
+    .xgp-kami .udid-get { padding: 8px 11px; }
+}
+@media (max-width: 380px) {
+    .xgp-kami .udid-input .el-input__icon { display: none; }
+    .xgp-front.xgp-kami .udid-input .el-input__icon + .el-input__inner { padding-left: 12px !important; }
+}
+
 .xgp-front.xgp-kami #batchInfo {
     margin-bottom: 24px !important;
     padding: 20px !important;
@@ -1671,7 +1778,7 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
         <?php if ($error): ?>
         <div class="el-alert el-alert--error">
             <i class="fa fa-exclamation-circle"></i>
-            <div><?php echo $error; ?></div>
+            <div><?= htmlspecialchars($error, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
         </div>
         <?php endif; ?>
 
@@ -1716,6 +1823,15 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
                 <span class="el-card__title">领取卡密</span>
             </div>
             <div class="el-card__body">
+                <?php if ($udidEnabled): ?>
+                <!-- Separate form: obtaining a profile must never submit a card claim or its password. -->
+                <form method="post" action="udid.php?action=profile" id="udid-download" hidden>
+                    <input type="hidden" name="consent" value="udid">
+                    <input type="hidden" name="from" value="kami">
+                    <input type="hidden" name="batch_id" value="">
+                    <input type="hidden" name="device_name" value="">
+                </form>
+                <?php endif; ?>
                 <form method="POST" action="" aria-label="卡密领取">
                     <div class="el-form-item">
                         <label for="batchSelect" class="el-form-item__label is-required">选择领取活动</label>
@@ -1726,14 +1842,14 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
                                 <?php foreach ($activeBatches as $batch): 
                                     $remaining = $batch['total_count'] - $batch['used_count'];
                                 ?>
-                                <option value="<?php echo $batch['id']; ?>" 
+                                <option value="<?= (int)$batch['id'] ?>" <?= (int)$batch['id'] === $batchId ? 'selected' : '' ?>
                                         data-total="<?php echo $batch['total_count']; ?>"
                                         data-used="<?php echo $batch['used_count']; ?>"
                                         data-remaining="<?php echo $remaining; ?>"
                                         data-type="<?php echo CardKeyClaim::getTypeName($batch['batch_type']); ?>"
                                         data-days="<?php echo $batch['expire_days']; ?>"
                                         data-remark="<?php echo htmlspecialchars($batch['remark']); ?>"
-                                        data-password="<?php echo htmlspecialchars($batch['password'] ?? ''); ?>">
+                                        data-password="<?= !empty($batch['password']) ? '1' : '' ?>">
                                     <?php echo htmlspecialchars($batch['batch_name']); ?> (剩余<?php echo $remaining; ?>张)
                                 </option>
                                 <?php endforeach; ?>
@@ -1764,23 +1880,58 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
                         </div>
                     </div>
 
-                    <div class="el-form-item">
-                        <label for="xgp-device-uuid" class="el-form-item__label is-required">设备UDID</label>
-                        <div class="el-input">
-                            <i class="fa fa-mobile el-input__icon"></i>
-                            <input type="text" name="device_uuid" id="xgp-device-uuid" class="el-input__inner" 
-                                   placeholder="00000000-0000000000000000"
-                                   pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{16}"
-                                   required>
+                    <div class="el-form-item udid-field" id="udid-field">
+                        <div class="udid-line">
+                            <label for="xgp-device-uuid" class="el-form-item__label is-required">设备 UDID</label>
+                            <?php if ($udidEnabled): ?>
+                            <label class="udid-prefs" id="udid-prefs" hidden>
+                                <input type="checkbox" form="udid-download" name="remember" value="1" id="udid-remember">在此浏览器记住 UDID
+                            </label>
+                            <?php endif; ?>
                         </div>
-                        <small style="color: #909399; margin-top: 5px; display: block;">格式: 00000000-0000000000000000</small>
+                        <div class="el-input udid-input">
+                            <i class="fa fa-mobile el-input__icon"></i>
+                            <input type="text" name="device_uuid" id="xgp-device-uuid" class="el-input__inner"
+                                   placeholder="请输入设备 UDID" autocapitalize="off" autocomplete="off" spellcheck="false"
+                                   pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{16}|[a-fA-F0-9]{40}" maxlength="40"
+                                   value="<?= htmlspecialchars(substr($deviceUuid, 0, 40), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
+                            <?php if ($udidEnabled): ?>
+                            <div class="udid-actions" id="udid-actions" hidden>
+                                <button type="button" class="udid-get" id="udid-get" aria-expanded="false" aria-controls="udid-guide">获取 UDID</button>
+                            </div>
+                            <?php endif; ?>
+                        </div>
+                        <?php if ($udidEnabled): ?>
+                        <output id="udid-complete" class="udid-note udid-complete" for="xgp-device-uuid" hidden></output>
+                        <div class="udid-tools">
+                            <button type="button" class="udid-link" id="udid-copy" hidden>复制 UDID</button>
+                            <button type="button" class="udid-link" id="udid-clear" hidden>清除记录</button>
+                        </div>
+                        <p id="udid-status" class="udid-note" role="status" aria-live="polite"></p>
+                        <div id="udid-tip" class="udid-guide" hidden>
+                            <i class="fab fa-safari" aria-hidden="true"></i>
+                            <p>请用 <strong>iPhone 或 iPad 的 Safari</strong> 打开本页获取 UDID，也可以直接手动填写。</p>
+                        </div>
+                        <div id="udid-guide" class="udid-guide" hidden>
+                            <i class="fab fa-safari" aria-hidden="true"></i>
+                            <div>
+                                <strong id="udid-guide-title">安装描述文件，自动填写 UDID</strong>
+                                <p id="udid-instructions">下载后，请在 8 分钟内前往「设置 → 已下载描述文件」确认安装。设备仅向本站回传 UDID。本站会临时保留所选活动和设备名称，不保存领取口令，也不会自动领取。</p>
+                            </div>
+                            <button type="submit" id="udid-consent" form="udid-download">同意并下载描述文件</button>
+                            <button type="button" id="udid-manual" hidden>手动填写</button>
+                        </div>
+                        <?php else: ?>
+                        <small>例如：00000000-0000000000000000，也支持旧设备的 40 位 UDID。</small>
+                        <?php endif; ?>
                     </div>
 
                     <div class="el-form-item">
                         <label for="xgp-device-name" class="el-form-item__label">设备名称 <small style="color: #909399; font-weight: normal;">(可选)</small></label>
                         <div class="el-input">
                             <i class="fa fa-tag el-input__icon"></i>
-                            <input type="text" name="device_name" id="xgp-device-name" class="el-input__inner" placeholder="如: iPhone 14 Pro">
+                            <input type="text" name="device_name" id="xgp-device-name" class="el-input__inner" maxlength="100"
+                                   value="<?= htmlspecialchars($deviceName, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" placeholder="如: iPhone 14 Pro">
                         </div>
                     </div>
 
@@ -1799,7 +1950,7 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
             <div class="el-card__body">
                 <ul style="margin-left: 20px; color: #606266; font-size: 14px; line-height: 1.8;">
                     <li>请选择可用的领取活动</li>
-                    <li>输入正确的设备UDID（格式: 8位-16位十六进制）</li>
+                    <li><?= $udidEnabled ? '在 Safari 中点「获取 UDID」，或手动填写设备 UDID' : '请手动填写设备 UDID' ?>（支持 8 位-16 位或 40 位十六进制）</li>
                     <li>领取成功后请立即复制保存卡密</li>
                     <li>卡密一经领取无法重复获取</li>
                 </ul>
@@ -1818,6 +1969,9 @@ $claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
     </footer>
 
     <script src="assets/js/kami.js"></script>
+    <?php if ($error && $batchId && $claimEnabled === '1' && $activeBatches): ?>
+    <script>updateBatchInfo();</script>
+    <?php endif; ?>
     <script>console.log("\n %c Ning.Si软件源管理系统 %c by Ning.Si | https://github.com/XooUooX/iOS_AppStore ", "color:#fff;background:#409EFF;padding:5px 0;", "color:#eee;background:#444;padding:5px 10px;");</script>
 </body>
 </html>

@@ -1,10 +1,13 @@
-// Opt-in form fill only. Never submit an activation or persist a card key here.
+// Opt-in form fill only. Never submit a claim/activation or store a card key or password.
 (() => {
     'use strict';
     const get = id => document.getElementById(id);
-    const input = get('xgp-device-id');
+    const input = get('xgp-device-id') || get('xgp-device-uuid');
     const form = get('udid-download');
     if (!input || !form) return;
+    const batch = get('batchSelect');
+    const deviceName = get('xgp-device-name');
+    const isClaim = !!(batch && deviceName && form.elements.namedItem('from')?.value === 'kami');
 
     const key = 'xgp.udid.v1';
     const valid = value => typeof value === 'string' && /^(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})$/i.test(value);
@@ -71,6 +74,21 @@
         });
     }
 
+    function restoreClaim(draft) {
+        if (draft && !deviceName.value && typeof draft.device_name === 'string') {
+            deviceName.value = draft.device_name;
+        }
+        if (!batch.value && draft?.batch_id) {
+            const option = Array.from(batch.options).find(item => item.value === draft.batch_id);
+            if (!option || option.disabled) return '原活动已不可用，请重新选择。';
+            batch.value = option.value;
+            batch.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+        if (!batch.value) return '请选择领取活动。';
+        const password = get('xgp-claim-password');
+        return password?.required && !password.value ? '请填写领取口令后继续。' : '请核对后点击「立即领取」。';
+    }
+
     async function redeem(result) {
         const active = ++revision;
         waiting = false;
@@ -87,7 +105,7 @@
             input.value = data.udid;
             input.scrollLeft = 0;
             remember.checked = data.remember === true;
-            message('已获取设备 UDID。请核对后再激活。');
+            message('已获取设备 UDID。' + (isClaim ? restoreClaim(data.kami) : '请核对后再激活。'));
             if (remember.checked) persist(data.udid);
         } catch {
             if (active === revision) message('未能回填。请使用原来的 Safari 重新获取，或手动填写。', true);
@@ -116,10 +134,15 @@
                 input.focus();
             });
         }
-        get('udid-instructions').textContent = '请用 iPhone 或 iPad 的 Safari 打开本站 HTTPS 首页，再点「获取 UDID」。';
+        get('udid-instructions').textContent = '请用 iPhone 或 iPad 的 Safari 打开本页，再点「获取 UDID」。';
     }
     toggle.addEventListener('click', () => showGuide(guide.hidden));
     form.addEventListener('submit', () => {
+        if (isClaim) {
+            // Only these two fields accompany the separate profile form.
+            form.elements.namedItem('batch_id').value = batch.value;
+            form.elements.namedItem('device_name').value = deviceName.value;
+        }
         ++revision;
         waiting = true;
         message('请在设置中确认安装，完成后回到 Safari。如未回填，可重新获取或手动输入。');

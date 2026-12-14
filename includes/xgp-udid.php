@@ -55,7 +55,7 @@ function xgpUdidProfile(string $callbackUrl, string $challenge, array $settings 
     <key>PayloadUUID</key><string>{$uuid}</string>
     <key>PayloadDisplayName</key><string>{$display}</string>
     <key>PayloadOrganization</key><string>{$organization}</string>
-    <key>PayloadDescription</key><string>安装后，本机 UDID 将发送至 {$host}，仅用于表单回填（{$display} · 卡密激活）。请勿分享描述文件。</string>
+    <key>PayloadDescription</key><string>安装后，本机 UDID 将发送至 {$host}，仅用于表单回填（{$display} · 卡密领取或激活）。请勿分享描述文件。</string>
     <key>PayloadContent</key><dict>
         <key>URL</key><string>{$url}</string>
         <key>Challenge</key><string>{$challenge}</string>
