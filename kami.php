@@ -1,5 +1,5 @@
 <?php
-// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive card claims, branding and opt-in UDID fill.
+// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive card claims, opt-in UDID fill and activation handoff.
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 
 /**
@@ -21,6 +21,7 @@ $cardKeyClaim = new CardKeyClaim();
 $error = '';
 $success = '';
 $claimedCardKey = '';
+$claimPrefill = '';
 $batchId = 0;
 $deviceUuid = '';
 $deviceName = '';
@@ -51,6 +52,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($result['success']) {
             $success = '领取成功！';
             $claimedCardKey = $result['card_key'];
+            // Each successful claim has its own short-lived reference. A second tab
+            // must not replace the card or UDID of an earlier claim.
+            if (session_status() === PHP_SESSION_NONE) session_start();
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                $pending = $_SESSION['xgp_claim_prefills'] ?? [];
+                $now = time();
+                foreach ($pending as $id => $item) {
+                    if ($item['expires'] <= $now) unset($pending[$id]);
+                }
+                $claimPrefill = bin2hex(random_bytes(16));
+                $pending[$claimPrefill] = [
+                    'card' => $claimedCardKey, 'udid' => $deviceUuid, 'expires' => $now + 600,
+                ];
+                $_SESSION['xgp_claim_prefills'] = array_slice($pending, -5, null, true);
+            }
         } else {
             $error = $result['message'];
         }
@@ -1550,15 +1566,30 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     user-select: all;
 }
 
-.xgp-front.xgp-kami .el-result + div {
-    display: flex;
-    justify-content: center;
+.xgp-front.xgp-kami .claim-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
     gap: 12px;
-    flex-wrap: wrap;
+    margin-bottom: 20px;
 }
 
-.xgp-front.xgp-kami .el-result + div > .el-button {
+.xgp-front.xgp-kami .claim-actions > .el-button {
+    width: 100%;
     margin: 0 !important;
+}
+
+.xgp-front.xgp-kami .claim-actions .claim-again {
+    color: var(--xgp-focus);
+    background: #fff;
+    border-color: #cfdee0;
+}
+
+.xgp-front.xgp-kami .claim-actions .claim-again:hover { background: #eef7f7; }
+
+@media (max-width: 560px) {
+    .xgp-front.xgp-kami .claim-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .xgp-front.xgp-kami .claim-actions .claim-activate { grid-column: 1 / -1; }
+    .xgp-front.xgp-kami .claim-actions > .el-button { padding: 11px 8px !important; }
 }
 
 .xgp-front.xgp-kami .el-empty {
@@ -1732,10 +1763,6 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     .xgp-front.xgp-kami #batchInfo {
         padding: 16px !important;
     }
-
-    .xgp-front.xgp-kami .el-result + div > .el-button {
-        width: 100% !important;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1773,7 +1800,10 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     </header>
 
     <div class="el-container">
-        <div class="xgp-page-heading"><h1>领取卡密</h1><p>选择活动并填写设备信息，领取后可返回首页激活</p></div>
+        <div class="xgp-page-heading">
+            <h1>领取卡密</h1>
+            <p><?= $claimPrefill !== '' ? '点「去激活」自动填好卡密和 UDID' : ($success ? '请复制卡密，返回首页激活' : '选择活动，填写设备信息后领取卡密') ?></p>
+        </div>
 
         <?php if ($error): ?>
         <div class="el-alert el-alert--error">
@@ -1785,7 +1815,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
         <?php if ($success): ?>
         <div class="el-alert el-alert--success">
             <i class="fa fa-check-circle"></i>
-            <div><?php echo $success; ?></div>
+            <div><?= $success ?><?php if ($claimPrefill !== ''): ?> 10 分钟内可自动填写。<?php endif; ?></div>
         </div>
 
         <div class="el-result">
@@ -1793,11 +1823,21 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
             <div class="el-result__content" id="claimedCardKey"><?php echo htmlspecialchars($claimedCardKey); ?></div>
         </div>
 
-        <div style="text-align: center; margin-bottom: 20px;">
-            <button onclick="copyCardKey()" class="el-button el-button--success" style="margin-right: 10px;">
+        <?php if ($claimPrefill !== ''): ?>
+        <form id="claim-prefill" method="post" action="/index.php#activate" hidden>
+            <input type="hidden" name="claim_prefill" value="<?= $claimPrefill ?>">
+        </form>
+        <?php endif; ?>
+        <div class="claim-actions">
+            <?php if ($claimPrefill !== ''): ?>
+            <button type="submit" form="claim-prefill" class="el-button el-button--primary claim-activate">
+                <i class="fa fa-bolt" aria-hidden="true"></i> 去激活
+            </button>
+            <?php endif; ?>
+            <button type="button" onclick="copyCardKey()" class="el-button el-button--success">
                 <i class="fa fa-copy"></i> 复制卡密
             </button>
-            <a href="/kami.php" class="el-button el-button--primary" style="width: auto; text-decoration: none;">
+            <a href="/kami.php" class="el-button claim-again">
                 <i class="fa fa-refresh"></i> 再领一张
             </a>
         </div>
@@ -1951,7 +1991,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
                 <ul style="margin-left: 20px; color: #606266; font-size: 14px; line-height: 1.8;">
                     <li>请选择可用的领取活动</li>
                     <li><?= $udidEnabled ? '在 Safari 中点「获取 UDID」，或手动填写设备 UDID' : '请手动填写设备 UDID' ?>（支持 8 位-16 位或 40 位十六进制）</li>
-                    <li>领取成功后请立即复制保存卡密</li>
+                    <li>领取成功后，点击「去激活」即可在首页自动填好卡密和 UDID，也可复制卡密留存</li>
                     <li>卡密一经领取无法重复获取</li>
                 </ul>
             </div>

@@ -1,5 +1,5 @@
 <?php
-// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive activation page, optional UDID fill and branding.
+// Modified from XooUooX/iOS_AppStore (Ning.Si): responsive activation page, claim prefill, optional UDID fill and branding.
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 
 /**
@@ -24,8 +24,24 @@ $result = null;
 $error = '';
 $success = '';
 $deviceId = '';
+$prefillKey = '';
+$fromClaim = $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('claim_prefill', $_POST);
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($fromClaim) {
+    // A handoff only renders the form. Even a missing/expired reference must
+    // never fall through to activation or trust card/device fields in the POST.
+    if (session_status() === PHP_SESSION_NONE) session_start();
+    $ref = $_POST['claim_prefill'];
+    $prefill = null;
+    if (is_string($ref) && preg_match('/\A[0-9a-f]{32}\z/', $ref)) {
+        $prefill = $_SESSION['xgp_claim_prefills'][$ref] ?? null;
+        unset($_SESSION['xgp_claim_prefills'][$ref]);
+    }
+    if ($prefill && $prefill['expires'] > time()) {
+        $prefillKey = $prefill['card'];
+        $deviceId = $prefill['udid'];
+    }
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $cardKey = is_string($_POST['card_key'] ?? null) ? $_POST['card_key'] : '';
     $deviceId = is_string($_POST['device_id'] ?? null) ? trim($_POST['device_id']) : '';
     
@@ -369,6 +385,10 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     line-height: 1.7;
     overflow-wrap: anywhere;
 }
+
+.xgp-home #activate { scroll-margin-top: 16px; }
+.xgp-home .xgp-form-description.prefilled { color: #106445; }
+.xgp-home .xgp-form-description.prefill-expired { color: var(--el-color-danger); }
 
 .xgp-home .el-card__body {
     min-width: 0;
@@ -1115,7 +1135,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 
     <main class="el-container" id="main-content">
 
-        <?php if ($announcementEnabled && !empty($announcement)): ?>
+        <?php if (!$fromClaim && $announcementEnabled && !empty($announcement)): ?>
         <div id="announcementModal" class="el-dialog" onclick="if(event.target===this)closeAnnouncement()">
             <div class="el-dialog__body">
                 <div class="el-dialog__header">
@@ -1195,10 +1215,16 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
             </div>
         </div>
         <?php else: ?>
-        <div class="el-card">
+        <div class="el-card" id="activate">
             <div class="el-card__header">
                 <span class="el-card__title">卡密激活</span>
+                <?php if ($prefillKey !== ''): ?>
+                <p class="xgp-form-description prefilled" role="status"><i class="fa fa-check-circle" aria-hidden="true"></i> 卡密和 UDID 已填好，请核对后激活。</p>
+                <?php elseif ($fromClaim): ?>
+                <p class="xgp-form-description prefill-expired" role="alert">本次自动填写已失效，请手动填写卡密和对应的 UDID。无需重新领取。</p>
+                <?php else: ?>
                 <p class="xgp-form-description">填写卡密和 UDID，完成软件源授权</p>
+                <?php endif; ?>
             </div>
             <?php if ($udidEnabled): ?>
             <!-- A separate form ensures requesting the profile never submits the card or device field. -->
@@ -1212,7 +1238,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
                         <label for="xgp-card-key" class="el-form-item__label is-required">卡密</label>
                         <div class="el-input">
                             <i class="fa fa-key el-input__icon"></i>
-                            <input id="xgp-card-key" autocapitalize="off" spellcheck="false" type="text" name="card_key" class="el-input__inner" placeholder="请输入卡密" required>
+                            <input id="xgp-card-key" autocapitalize="off" autocomplete="off" spellcheck="false" type="text" name="card_key" class="el-input__inner" placeholder="请输入卡密" value="<?= htmlspecialchars($prefillKey, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
                         </div>
                     </div>
                     <div class="el-form-item udid-field" id="udid-field">
