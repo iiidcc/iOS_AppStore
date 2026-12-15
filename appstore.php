@@ -35,6 +35,8 @@ require_once __DIR__ . '/includes/class.database.php';
 // 加载其他类
 require_once __DIR__ . '/includes/class.device.php';
 require_once __DIR__ . '/includes/class.app.php';
+require_once __DIR__ . '/includes/xgp-monitor.php';
+require_once __DIR__ . '/includes/xgp-download.php';
 
 // 设置响应头
 header('Content-Type: application/json; charset=utf-8');
@@ -68,8 +70,6 @@ $defaults = [
     'identifier' => xgpSourceIdentifier($siteConfig, rtrim(SYSTEM_URL, '/') . '/appstore/'),
     'message' => '',
     'opencry' => '0',
-    'openblack' => '0',
-    'openblack2' => '0',
     'protect_enabled' => '0'
 ];
 
@@ -106,8 +106,18 @@ if (empty($deviceId) && !empty($udid)) {
     $deviceId = $udid;
 }
 
+// A report is an observation only. It does not authenticate a device or justify blocking it.
+xgpMonitorReports($db);
+$observedDevice = $udid !== '' ? $udid : $deviceId;
+if ($observedDevice !== '' && xgpMonitorBlocked($db, $observedDevice)) {
+    returnBlacklistedResponse($siteConfig, $observedDevice);
+    exit;
+}
+if (!$kcode) xgpMonitorEvent($db, $observedDevice, '频繁刷新');
+
 // 搬运防护：如果没有UDID参数且开启搬运防护，返回占位应用
 if (empty($udid) && $siteConfig['protect_enabled'] == '1') {
+    xgpMonitorEvent($db, $deviceId, '未授权访问');
     // 从配置获取搬运防护应用参数
     $protectConfig = [];
     $protectRows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name LIKE 'protect_%'");
@@ -203,103 +213,6 @@ if (empty($udid) && $siteConfig['protect_enabled'] == '1') {
     exit;
 }
 
-// 获取请求体中的value参数（base64编码的UDID对）
-$inputValue = '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $input = file_get_contents("php://input");
-    $inputData = json_decode($input, true);
-    if (isset($inputData['value'])) {
-        $inputValue = $inputData['value'];
-    }
-}
-
-// 处理自动拉黑和监控
-if ($inputValue) {
-    $decodedValue = base64_decode($inputValue);
-    $udidArr = explode('|', $decodedValue);
-    $udid1 = $udidArr[0] ?? ''; // 添加者
-    $udid2 = $udidArr[1] ?? ''; // 破解者
-    
-    // 自动拉黑 - 添加者
-    if ($siteConfig['openblack'] == '1' && $udid1) {
-        if (strlen($udid1) == 25 || strlen($udid1) == 40) {
-            $exists = $db->fetch("SELECT id FROM " . $db->getTable('blacklist') . " WHERE udid = ?", [$udid1]);
-            if (!$exists) {
-                $db->insert('black_list', [
-                    'udid' => $udid1,
-                    'reason' => '自动拉黑-添加者',
-                    'add_time' => time()
-                ]);
-            }
-            $db->delete('monitor', "udid = ?", [$udid1]);
-        }
-    }
-    
-    // 自动拉黑 - 破解者
-    if ($siteConfig['openblack2'] == '1' && $udid2) {
-        if (strlen($udid2) == 25 || strlen($udid2) == 40) {
-            $exists = $db->fetch("SELECT id FROM " . $db->getTable('blacklist') . " WHERE udid = ?", [$udid2]);
-            if (!$exists) {
-                $db->insert('black_list', [
-                    'udid' => $udid2,
-                    'reason' => '自动拉黑-破解者',
-                    'add_time' => time()
-                ]);
-            }
-            $db->delete('monitor', "udid = ?", [$udid2]);
-        }
-    }
-    
-    // 监控记录 - 添加者
-    if ($udid1 && $siteConfig['openblack'] == '1') {
-        if (strlen($udid1) == 25 || strlen($udid1) == 40) {
-            $inBlack = $db->fetch("SELECT id FROM " . $db->getTable('blacklist') . " WHERE udid = ?", [$udid1]);
-            if (!$inBlack) {
-                $monitor = $db->fetch("SELECT id, count FROM " . $db->getTable('monitor') . " WHERE udid = ? AND identity = ?", [$udid1, '添加者']);
-                if ($monitor) {
-                    $db->update('monitor', ['count' => $monitor['count'] + 1], "id = ?", [$monitor['id']]);
-                } else {
-                    $db->insert('monitor', [
-                        'udid' => $udid1,
-                        'identity' => '添加者',
-                        'count' => 1,
-                        'add_time' => time()
-                    ]);
-                }
-            }
-        }
-    }
-    
-    // 监控记录 - 破解者
-    if ($udid2 && $siteConfig['openblack2'] == '1') {
-        if (strlen($udid2) == 25 || strlen($udid2) == 40) {
-            $inBlack = $db->fetch("SELECT id FROM " . $db->getTable('blacklist') . " WHERE type = 1 AND value = ? AND (expire_time IS NULL OR expire_time > NOW())", [$udid2]);
-            if (!$inBlack) {
-                $monitor = $db->fetch("SELECT id, count FROM " . $db->getTable('monitor') . " WHERE udid = ? AND identity = ?", [$udid2, '破解者']);
-                if ($monitor) {
-                    $db->update('monitor', ['count' => $monitor['count'] + 1], "id = ?", [$monitor['id']]);
-                } else {
-                    $db->insert('monitor', [
-                        'udid' => $udid2,
-                        'identity' => '破解者',
-                        'count' => 1,
-                        'add_time' => time()
-                    ]);
-                }
-            }
-        }
-    }
-}
-
-// 检查是否在黑名单中
-if ($udid) {
-    $black = $db->fetch("SELECT id FROM " . $db->getTable('blacklist') . " WHERE type = 1 AND value = ? AND (expire_time IS NULL OR expire_time > NOW()) LIMIT 1", [$udid]);
-    if ($black) {
-        returnBlacklistedResponse($siteConfig, $udid);
-        exit;
-    }
-}
-
 // 卡密解锁逻辑
 if ($kcode && $udid) {
     handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig);
@@ -310,7 +223,7 @@ if ($kcode && $udid) {
 if ($udid && !$kcode) {
     // 检查该 UDID 是否已解锁
     $device = $db->fetch("SELECT * FROM " . $db->getTable('devices') . " WHERE device_id = ? LIMIT 1", [$udid]);
-    if ($device && $device['expire_time'] && strtotime($device['expire_time']) > time()) {
+    if ($device && (int)$device['status'] === 1 && $device['expire_time'] && strtotime($device['expire_time']) > time()) {
         // 已解锁且未过期
         returnUnlockedSource($db, $siteConfig, $udid, $udid);
         exit;
@@ -322,6 +235,7 @@ $device = new Device();
 $validation = $device->validate($deviceId);
 
 if (!$validation['valid']) {
+    xgpMonitorEvent($db, $deviceId, '未授权访问');
     // 返回未授权的软件源数据（不包含下载链接）
     returnUnauthorizedSource($siteConfig, $deviceId);
     exit;
@@ -394,6 +308,7 @@ $replacements = [
 $message = str_replace(array_keys($replacements), array_values($replacements), $message);
 
 // 构建应用列表
+$downloadContext = xgpDownloadContext($db, $deviceId, $siteConfig);
 $appList = [];
 foreach ($apps as $app) {
     $appData = App::formatForApi($app);
@@ -413,7 +328,7 @@ foreach ($apps as $app) {
     // 处理 versionDescription 中的换行
     $appData['versionDescription'] = str_replace("\n", "\r\n", $appData['versionDescription']);
     
-    $appList[] = $appData;
+    $appList[] = xgpDownloadApp($downloadContext, $app, $appData);
 }
 
 // 构建响应数据
@@ -740,6 +655,7 @@ function handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig) {
                     echo json_encode(['code' => 0, 'msg' => 'ok，解锁成功'], JSON_UNESCAPED_UNICODE);
                     return;
                 }
+                xgpMonitorEvent($db, $udid, '激活失败');
                 echo json_encode(['code' => 0, 'msg' => '解锁码已使用'], JSON_UNESCAPED_UNICODE);
                 return;
             } else {
@@ -797,6 +713,7 @@ function handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig) {
                 return;
             }
         } else {
+            xgpMonitorEvent($db, $udid, '激活失败');
             echo json_encode(['code' => 0, 'msg' => '解锁码不存在'], JSON_UNESCAPED_UNICODE);
             return;
         }
@@ -810,6 +727,7 @@ function handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig) {
  * 返回已解锁的软件源数据（包含完整下载链接）
  */
 function returnUnlockedSource($db, $siteConfig, $udid, $deviceId) {
+    $downloadContext = xgpDownloadContext($db, $udid, $siteConfig);
     // 获取所有应用
     $apps = $db->fetchAll("SELECT id, name, nickname, type, image, keywords, bt1a, bt1b, bt2a, bt2b, flag, updatetime FROM " . $db->getTable('category') . " WHERE status = 'normal' ORDER BY weigh DESC, id DESC LIMIT 200");
     
@@ -819,7 +737,7 @@ function returnUnlockedSource($db, $siteConfig, $udid, $deviceId) {
     foreach ($apps as $app) {
         $appData = App::formatForApi($app);
         $appData['versionDate'] = $appData['versionDate'] ?: date('Y-m-d\TH:i:sP');
-        $appList[] = $appData;
+        $appList[] = xgpDownloadApp($downloadContext, $app, $appData);
     }
     
     $refreshTime = date('Y-m-d H:i:s');

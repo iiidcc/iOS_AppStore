@@ -1,5 +1,5 @@
 <?php
-// Modified from XooUooX/iOS_AppStore (Ning.Si): generic source-configuration field hints.
+// Modified from XooUooX/iOS_AppStore (Ning.Si): field hints and separate monitoring settings.
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 /**
  * 后台管理 - 软件源配置管理
@@ -134,8 +134,6 @@ $configFields = [
     'identifier' => ['title' => '源标识符', 'type' => 'string', 'group' => 'basic', 'tip' => '源标识符'],
     'message' => ['title' => '软件源公告板', 'type' => 'text', 'group' => 'basic', 'tip' => '支持模板变量：[刷新时间]、[到期时间]、[软件个数]、[更新数量]、[拉黑数量]、[设备ID]、[IP地址]'],
     'opencry' => ['title' => '软件源加密', 'type' => 'switch', 'group' => 'basic', 'tip' => '开启加密'],
-    'openblack' => ['title' => '自动拉黑添加者', 'type' => 'switch', 'group' => 'basic', 'tip' => '自动拉黑'],
-    'openblack2' => ['title' => '自动拉黑破解者', 'type' => 'switch', 'group' => 'basic', 'tip' => '自动拉黑'],
     'api_key' => ['title' => 'API密钥', 'type' => 'string', 'group' => 'basic', 'tip' => '用于API接口认证，留空则不验证（不推荐）'],
 ];
 
@@ -326,20 +324,8 @@ renderHeader('软件源配置', 'sources');
                         </label>
                     </div>
                     <div class="form-group">
-                        <label>自动拉黑添加者</label>
-                        <input type="hidden" name="openblack" value="">
-                        <label class="switch">
-                            <input type="checkbox" name="openblack" value="1" <?php echo $currentConfig['openblack'] == '1' ? 'checked' : ''; ?>>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label>自动拉黑破解者</label>
-                        <input type="hidden" name="openblack2" value="">
-                        <label class="switch">
-                            <input type="checkbox" name="openblack2" value="1" <?php echo $currentConfig['openblack2'] == '1' ? 'checked' : ''; ?>>
-                            <span class="slider"></span>
-                        </label>
+                        <a class="btn btn-secondary" href="monitor.php">设置监控与自动拉黑</a>
+                        <div class="form-tip">两个开关分别设置，默认只监控、不拉黑。</div>
                     </div>
                 </div>
             </div>
@@ -355,7 +341,6 @@ renderHeader('软件源配置', 'sources');
 .feed-heading select { font: inherit; font-size: 13px; color: inherit; background: transparent; border: 1px solid var(--gray-300); border-radius: 6px; padding: 3px 6px; }
 .feed-address input[readonly] { background: var(--gray-50); }
 /* 软件源设置页响应式优化 */
-/* 电脑端三个开关在一行 */
 .form-row {
     display: flex;
     gap: 20px;

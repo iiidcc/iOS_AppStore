@@ -123,12 +123,32 @@ CREATE TABLE ios_category (
 CREATE TABLE ios_monitor (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     udid VARCHAR(64) NOT NULL COMMENT '设备UDID',
-    identity VARCHAR(50) NOT NULL COMMENT '身份：添加者/破解者',
+    identity VARCHAR(50) NOT NULL COMMENT '事件类型或客户端上报身份',
     count INT UNSIGNED DEFAULT 1 COMMENT '次数',
     add_time INT UNSIGNED DEFAULT 0 COMMENT '添加时间',
+    last_time INT UNSIGNED NOT NULL DEFAULT 0,
+    INDEX idx_monitor_last (last_time),
     INDEX idx_udid (udid),
     INDEX idx_identity (identity)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='监控记录表';
+
+CREATE TABLE ios_monitor_windows (
+    bucket CHAR(64) CHARACTER SET ascii PRIMARY KEY,
+    started INT UNSIGNED NOT NULL,
+    hits INT UNSIGNED NOT NULL,
+    INDEX idx_started (started)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE ios_xgp_download_events (
+    app_id INT UNSIGNED NOT NULL,
+    device_tag CHAR(32) CHARACTER SET ascii NOT NULL,
+    time_slot INT UNSIGNED NOT NULL,
+    hit_at INT UNSIGNED NOT NULL,
+    app_name VARCHAR(100) NOT NULL,
+    app_version VARCHAR(50) NOT NULL,
+    PRIMARY KEY (app_id, device_tag, time_slot),
+    INDEX by_time (hit_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE ios_card_key_batches (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

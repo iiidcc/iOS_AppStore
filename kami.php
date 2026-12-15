@@ -34,6 +34,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $inputPassword = $_POST['claim_password'] ?? '';
     
     $batchInfo = $cardKeyClaim->getBatch($batchId);
+    if ($batchInfo) {
+        require_once __DIR__ . '/includes/xgp-monitor.php';
+        xgpMonitorEvent($db, $deviceUuid, '频繁领卡');
+    }
     
     // Accept the same identifiers as the activation form and profile service.
     $udidPattern = '/\A(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})\z/i';
