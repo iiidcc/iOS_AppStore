@@ -37,7 +37,7 @@ function configRows(string $title, string $base, string $key): array {
             'unlockURL' => ['解锁接口地址','string',''],
             'identifier' => ['软件源标识','string','source.' . bin2hex(random_bytes(10))],
             'message' => ['软件源公告','text',''], 'opencry' => ['软件源加密','switch','0'],
-            'openblack' => ['自动黑名单','switch','0'], 'openblack2' => ['二级自动黑名单','switch','0'],
+            'download_stats_enabled' => ['下载统计','switch','1'],
             'card_claim_enabled' => ['启用卡密领取','switch','0'],
             'card_claim_password_enabled' => ['启用领取口令','switch','0'],
             'card_claim_password' => ['领取口令','string',''],
@@ -64,7 +64,7 @@ function installationSchema(): array {
     if (!is_string($schema)) throw new InstallProblem('install.sql is missing.');
     $schema = preg_replace('/^--[^\r\n]*$/m','',str_replace("\r\n","\n",$schema));
     $statements = array_values(array_filter(array_map('trim',explode(';',$schema)),'strlen'));
-    $names = ['card_keys','devices','config','admins','operation_logs','api_logs','category','monitor',
+    $names = ['card_keys','devices','config','admins','operation_logs','api_logs','category','monitor','monitor_windows','xgp_download_events',
         'card_key_batches','card_key_batch_items','blacklist','docs','admin_settings'];
     if (count($statements) !== count($names)) throw new InstallProblem('Unexpected install.sql layout.');
     foreach ($names as $n => $name) if (strpos($statements[$n],'CREATE TABLE ios_' . $name . ' (') !== 0)
@@ -197,7 +197,7 @@ Required environment: IOS_DB_NAME, IOS_DB_USER, IOS_DB_PASSWORD,
 Optional: IOS_DB_HOST (default 127.0.0.1), IOS_DB_PORT (3306),
   IOS_SITE_TITLE (default iOS 软件源). HTTP is accepted only on a loopback address.
 The browser wizard is also available before installation. Passwords are not command-line arguments. Use a secret store or read -rs in Bash.
-The installer creates 13 base tables, one administrator, configuration, config.php
+The installer creates the base tables, one administrator, configuration, config.php
 and install.lock. The database user must see all objects in this dedicated database.
 There is no overwrite/resume/upgrade mode. For a partial run use a NEW empty database.
 HELP;
@@ -211,7 +211,7 @@ try {
         return $val;
     };
     installSite($get,false);
-    echo "Installation complete. 13 base tables, 1 administrator, 0 applications. API key is available in authenticated settings.\n";
+    echo "Installation complete. Base tables ready, 1 administrator, 0 applications. API key is available in authenticated settings.\n";
     exit(0);
 } catch(Throwable $e) {
     fwrite(STDERR,($e instanceof InstallProblem ? $e->getMessage() : 'Installation failed; check PHP and database settings.')."\n"); exit(1);

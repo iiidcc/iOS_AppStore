@@ -22,6 +22,7 @@ function renderHeader($title, $activeMenu = '') {
         ['section' => '监控与接口'],
         ['id' => 'api_request', 'url' => 'api_request.php', 'icon' => 'link', 'title' => 'API请求'],
         ['id' => 'monitor', 'url' => 'monitor.php', 'icon' => 'eye', 'title' => '监控记录'],
+        ['id' => 'download_stats', 'url' => 'download_stats.php', 'icon' => 'chart', 'title' => '下载统计'],
         ['section' => '网站管理'],
         ['id' => 'site_settings', 'url' => 'site_settings.php', 'icon' => 'sliders', 'title' => '网站设置'],
         ['id' => 'site_security', 'url' => 'site_security.php', 'icon' => 'lock', 'title' => '网站安全'],

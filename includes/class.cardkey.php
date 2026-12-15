@@ -164,6 +164,18 @@ class CardKey {
      * 激活卡密
      */
     public function activate($cardKey, $deviceId) {
+        require_once __DIR__ . '/xgp-monitor.php';
+        if (xgpMonitorBlocked($this->db, $deviceId)) {
+            return ['success'=>false, 'code'=>403, 'message'=>'设备暂不可用，请联系站长'];
+        }
+        $result = $this->activateCard($cardKey, $deviceId);
+        if (!$result['success'] && in_array($result['code'] ?? 0, [400,403,404], true)) {
+            xgpMonitorEvent($this->db, $deviceId, '激活失败');
+        }
+        return $result;
+    }
+
+    private function activateCard($cardKey, $deviceId) {
         $card = $this->get($cardKey);
         
         if (!$card) {

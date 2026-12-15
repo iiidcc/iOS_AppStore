@@ -29,6 +29,8 @@ require_once __DIR__ . '/includes/class.database.php';
 require_once __DIR__ . '/includes/class.cardkey.php';
 require_once __DIR__ . '/includes/class.device.php';
 require_once __DIR__ . '/includes/class.app.php';
+require_once __DIR__ . '/includes/xgp-monitor.php';
+require_once __DIR__ . '/includes/xgp-download.php';
 
 // 设置响应头
 header('Content-Type: application/json; charset=utf-8');
@@ -172,7 +174,7 @@ try {
             $cardKeyObj = new CardKey();
             $result = $cardKeyObj->activate($cardKey, $deviceId);
             
-            logApiRequest($action, $deviceId, $cardKey, $_REQUEST, $result, $result['success']);
+            logApiRequest($action, $deviceId, '', array_keys($_REQUEST), ['code' => $result['code'] ?? null], $result['success']);
             response($result);
             break;
             
@@ -203,6 +205,10 @@ try {
         case 'sources':
             // 获取软件源配置
             validateRequired(['device_id' => $deviceId]);
+            if (xgpMonitorBlocked($db, $deviceId)) {
+                response(['success'=>false, 'code'=>403, 'message'=>'设备暂不可用']);
+            }
+            xgpMonitorEvent($db, $deviceId, '频繁刷新');
             
             $db = Database::getInstance();
             $configRows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE `group` = 'basic' OR name IN ('site_title', 'frontend_title')");
@@ -267,12 +273,13 @@ try {
                 ]
             ];
             
-            // 添加应用列表
+            $downloadContext = xgpDownloadContext($db, $deviceId, $siteConfig);
+            if (empty($downloadContext['active'])) xgpMonitorEvent($db, $deviceId, '未授权访问');
             foreach ($apps as $app) {
-                $result['data']['apps'][] = App::formatForApi($app);
+                $result['data']['apps'][] = xgpDownloadApp($downloadContext, $app, App::formatForApi($app));
             }
             
-            logApiRequest($action, $deviceId, '', $_REQUEST, $result, true);
+            logApiRequest($action, $deviceId, '', array_keys($_REQUEST), ['apps_count' => count($apps)], true);
             response($result);
             break;
             
