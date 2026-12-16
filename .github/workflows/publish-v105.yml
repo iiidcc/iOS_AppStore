@@ -1,0 +1,52 @@
+name: 打包已核对的 v1.0.5
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v105.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'iiidcc/ios-source-manager' && github.event.before == 'ae490eac8dce0a5c3e4ae940cb3bc6cfcfa1abaa'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 8e113a471f98494e84156b6ad41c195e551117e5
+          persist-credentials: false
+      - name: 核对提交与 97 个安装文件，校验包内目录及校验和
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "8e113a471f98494e84156b6ad41c195e551117e5"
+          python3 - <<'PY'
+          import subprocess,zipfile,os,hashlib
+          from pathlib import Path
+          paths=sorted(s for s in subprocess.check_output(['git','ls-files'],text=True).splitlines() if not s.startswith(('.', 'assets/preview/')))
+          sha=lambda x:hashlib.sha256(x).hexdigest()
+          assert len(paths)==97 and sha('\n'.join(n+' '+sha(Path(n).read_bytes()) for n in paths).encode())=='970777f88ede19ba65d3cd732ab1fc8d62fd93c171d29272fe2075b25fc501cf'
+          archive=Path('ios-source-manager-full.zip')
+          with zipfile.ZipFile(archive,'x') as z:
+              for p in paths:
+                  e=zipfile.ZipInfo(p,(1980,1,1,0,0,0))
+                  e.create_system=3
+                  e.external_attr=(0o100755 if p=='alt-sync/run.sh' else 0o100644)<<16
+                  z.writestr(e,Path(p).read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None and z.namelist()==paths
+              assert all(z.read(n)==Path(n).read_bytes() for n in paths)
+          print(sha(archive.read_bytes()))
+          PY
+      - name: 对已推送的 v1.0.5 标签创建新发布，不替换旧版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          digest=$(sha256sum ios-source-manager-full.zip | cut -d' ' -f1)
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **[下载完整安装包](https://github.com/iiidcc/ios-source-manager/releases/download/v1.0.5/ios-source-manager-full.zip)** · [宝塔安装指南](https://github.com/iiidcc/ios-source-manager#宝塔安装)
+
+          - 后台「下载统计 → 最近请求」显示下载链接绑定的完整设备 UDID，仅限已登录的管理员查看。
+          - 自动匹配保留期内的历史请求，设备已过期或禁用仍可匹配。原设备记录缺失时标为「无法匹配」。
+          - 支持按时间段翻页，每页 30 条。无需重装、迁移数据或变更订阅与计划任务。
+          NOTES
+          printf '\n完整包 SHA-256：`%s`\n' "$digest" >> "$RUNNER_TEMP/notes.md"
+          gh release create v1.0.5 ios-source-manager-full.zip --repo "$GITHUB_REPOSITORY" --verify-tag --title "iOS 软件源管理系统 v1.0.5" --notes-file "$RUNNER_TEMP/notes.md" --latest
