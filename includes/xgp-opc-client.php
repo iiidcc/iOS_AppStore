@@ -156,11 +156,20 @@ function xgpOpcOffers(#[\SensitiveParameter] string $key): array
 function xgpOpcLink($link): string
 {
     if (!is_string($link) || !preg_match('/\A[!-~]{8,8100}\z/', $link) || str_contains($link, '\\')) return '';
+    // Accept only the official Alipay application entry point. Preserve the
+    // original bytes, including encoded page parameters. Never build a URL.
+    if (preg_match('~\Aalipays://platformapi/startapp\?appId=[0-9]{8,32}(?:&[A-Za-z0-9_-]+=[^&#]*)*\z~D', $link)
+        && !preg_match('/%(?![a-fA-F0-9]{2})|%(?:00|0a|0d|5c)|&appId=/i', $link)) return $link;
     // Match the complete ASCII authority; do not accept credentials, arbitrary ports or lookalike suffixes.
     if (!preg_match('~\Ahttps://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*'
         . '(?:alipay\.com|alipay\.cn|alipayplus\.com|ai6666\.com))(?::443)?(?:[/?#]|\z)~i', $link, $m)
         || strlen($m[1]) > 253) return '';
     return $link;
+}
+
+function xgpOpcImage(string $url): bool
+{
+    return preg_match('~\Ahttps://mobilecodec\.alipay\.com(?::443)?/show\.htm\?[^#]+\z~iD', $url) === 1;
 }
 
 function xgpOpcTime($iso): ?int

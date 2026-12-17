@@ -342,6 +342,7 @@ if ($post) {
                 }
             }
             catch (XgpSalesPaused $e) { buyError('暂不接受新订单。',403); }
+            catch (XgpOpcActiveDuration $e) { buyJson(['error'=>$e->getMessage(),'opc_active'=>true],409); }
             catch (XgpLivePriceChanged $e) { buyJson(['error'=>$e->getMessage(),'reprice'=>true],409); }
             catch (XgpPaymentOverlap $e) {
                 buyError($liveTest ? '该账户还有订单处于付款或到账缓冲期，暂不能交叉测试纯余额与其他渠道。请稍后再试，或改用账单核对。' : '收款方式正在切换，请稍后重试或选择其他支付方式。',409);
@@ -400,7 +401,11 @@ if ($post) {
         if ($action==='cancel') {
             if (buyField('unpaid')!=='1') buyError('请先确认未付款。');
             session_write_close();
-            try { buyResult(xgpPayCancel($db,$number,$token)); }
+            try {
+                buyResult($order['route']==='opcpay'
+                    ? xgpOpcCancel($db,$number,$token)
+                    : xgpPayCancel($db,$number,$token));
+            }
             catch (InvalidArgumentException $e) { buyError($e->getMessage(),409); }
         }
         if ($action==='activate') {
@@ -416,7 +421,8 @@ if ($post) {
             buyJson(['ref'=>$ref]);
         }
         session_write_close();
-        if ($action==='refresh' && $order['status']==='pending') {
+        if ($action==='refresh' && ($order['status']==='pending' ||
+            ($order['route']==='opcpay' && $order['status']==='cancelled'))) {
             try { $order = xgpPayRefresh($db,$number); }
             catch (Throwable $e) { buyResult($order,'暂时无法核对支付结果，请稍后查询。'); }
         }
@@ -519,10 +525,10 @@ if ($selected) {
 <link rel="icon" href="<?= $h($icon) ?>">
 <title><?= $heading ?> · <?= $h($title) ?></title>
 <link rel="stylesheet" href="assets/css/font-awesome.min.css">
-<link rel="stylesheet" href="assets/css/buy.css?v=14">
+<link rel="stylesheet" href="assets/css/buy.css?v=108">
 <script defer src="assets/js/qrcode.js"></script>
 <?php if ($mailUI): ?><script defer src="assets/js/buy-mail.js?v=2"></script><?php endif; ?>
-<script defer src="assets/js/buy.js?v=19"></script>
+<script defer src="assets/js/buy.js?v=108"></script>
 <?php if ($udid): ?><script defer src="assets/js/udid.js?v=pay1"></script><?php endif; ?>
 </head>
 <body data-csrf="<?= $csrf ?>"<?= $liveTest ? ' data-live-test="1"' : '' ?>>
@@ -684,7 +690,7 @@ if ($selected) {
   <?php if ($id==='opcpay'): ?>
   <div class="rules" data-rules="opcpay" <?= $id===$first?'':'hidden' ?>>
    <strong><i class="fa fa-shield" aria-hidden="true"></i> 官方付款页</strong>
-   <p><?= $liveTest?'按平台原价实付，非一分钱测试。结果可在「测试订单」查看。':'请核对时长包和金额后付款。已付款请在「我的订单」查进度，不要重复下单。' ?></p>
+   <p><?= $liveTest?'按平台原价实付，非一分钱测试。结果可在「测试订单」查看。':'请核对时长包和金额。时长包有效期内不能通过一人付续购或换套餐。已付款请在「我的订单」查看。' ?></p>
   </div>
   <?php continue; endif; $isTransfer=$channel['route']!=='alipay'; ?>
   <div class="<?= $isTransfer?'rules':'pay-deadline' ?>" data-rules="<?= $h($id) ?>" <?= $id===$first?'':'hidden' ?>>
@@ -770,13 +776,16 @@ if ($selected) {
     </div>
     <p id="instructions"></p>
     <a id="open-alipay" class="primary" rel="noreferrer" hidden>打开支付宝转账 <i class="fa fa-external-link" aria-hidden="true"></i></a>
-    <a id="open-opcpay" class="primary" rel="noopener noreferrer" target="_blank" hidden>打开官方付款页 <i class="fa fa-external-link" aria-hidden="true"></i></a>
+    <a id="open-opcpay" class="primary" rel="noopener noreferrer" target="_blank" hidden><span id="opc-open-label">打开官方付款页</span> <i class="fa fa-external-link" aria-hidden="true"></i></a>
     <a id="save" download="alipay-order.png"><i class="fa fa-download" aria-hidden="true"></i> 保存二维码</a>
    </div>
   </div>
  </div>
  <p id="payment-note" role="status" hidden></p>
- <button class="primary" type="button" id="refresh">查询付款结果</button>
+ <div id="payment-actions">
+  <button class="primary" type="button" id="refresh">查询付款结果</button>
+  <button id="opc-cancel" type="button" hidden>取消订单</button>
+ </div>
  <div id="success" hidden><div class="check" aria-hidden="true">✓</div>
   <p id="card-label">你的卡密</p><p id="card"></p>
   <button type="button" id="copy-card" class="soft" hidden>复制卡密</button>

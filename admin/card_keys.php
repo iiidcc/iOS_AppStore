@@ -1,4 +1,5 @@
 <?php
+// Modified from XooUooX/iOS_AppStore (Ning.Si): full device IDs and verified order emails in the admin list.
 /**
  * 后台管理 - 卡密管理
  */
@@ -138,10 +139,54 @@ if (isset($_GET['export'])) {
     }
     exit;
 }
+
+// 只查询当前页的已付款正式订单，不按设备或备注推断买家，也不初始化支付或邮件表。
+function xgpAdminCardEmails($db, array $cards): array {
+    if (!$cards) return [];
+    require_once __DIR__ . '/../includes/xgp-mail.php';
+
+    $keys = array_column($cards, 'card_key', 'id');
+    $marks = implode(',', array_fill(0, count($keys), '?'));
+    $orders = $db->getTable('xgp_pay_orders');
+    $owners = xgpMailTable($db, 'orders');
+    $buyers = xgpMailTable($db, 'buyers');
+    $sql = "SELECT o.card_id, o.card_hash, o.order_no, o.token_hash, m.buyer, m.proof, b.address
+            FROM $orders o JOIN $owners m ON m.order_no = o.order_no
+            JOIN $buyers b ON b.buyer = m.buyer
+            WHERE o.card_id IN ($marks) AND o.sandbox = 0 AND o.plan_id > 0 AND o.paid_at IS NOT NULL";
+    try {
+        $rows = xgpMailSql($db, $sql, array_keys($keys))->fetchAll(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        if ($e->getCode() === '42S02' || (xgpMailSqlite($db) && str_contains($e->getMessage(), 'no such table'))) return [];
+        throw $e;
+    }
+
+    $emails = [];
+    foreach ($rows as $row) {
+        $id = $row['card_id'];
+        $number = $row['order_no'];
+        $buyer = $row['buyer'];
+        // 即使卡密删除后 ID 被复用，也不能显示原订单的邮箱。
+        if (!preg_match('/\A[0-9A-F]{32}\z/', $number)
+            || !hash_equals((string)$row['card_hash'], hash('sha256', $keys[$id]))) continue;
+        try {
+            $token = xgpMailOpen('proof:' . $number . ':' . $buyer, $row['proof']);
+            if (!hash_equals($row['token_hash'], hash('sha256', $token))) continue;
+            $email = xgpSmtpNormalizeEmail(xgpMailOpen('address:' . $buyer, $row['address']));
+            if (hash_equals($buyer, xgpMailHash($email))) $emails[$id] = $email;
+        } catch (RuntimeException | InvalidArgumentException $e) {
+            // 单条凭证或邮箱不可读时保留其余行。
+            continue;
+        }
+    }
+    return $emails;
+}
+
 $page = intval($_GET['page'] ?? 1);
 $status = $_GET['status'] ?? '';
 $keyword = $_GET['keyword'] ?? '';
 $list = $cardKey->getList($page, 20, $status !== '' ? intval($status) : null, $keyword);
+$cardEmails = xgpAdminCardEmails(Database::getInstance(), $list['list']);
 
 renderHeader('卡密管理', 'card_keys');
 ?>
@@ -197,7 +242,7 @@ endif;
             <button type="button" class="btn btn-primary" onclick="document.getElementById('generateModal').style.display='flex'">+ 批量生成卡密</button>
         </div>
     </div>
-    <div class="panel-body">
+    <div class="panel-body card-list-panel">
         <div class="search-box">
             <form method="GET" style="display: flex; gap: 12px; flex: 1; align-items: center;">
                 <select name="status" class="form-control" style="width: 110px; flex-shrink: 0;">
@@ -212,7 +257,7 @@ endif;
         </div>
 
         <div class="table-container">
-            <table class="table">
+            <table class="table card-list">
                 <thead>
                     <tr>
                         <th style="width: 40px;"><input type="checkbox" id="selectAll" onclick="toggleSelectAll()"></th>
@@ -222,6 +267,7 @@ endif;
                         <th>状态</th>
                         <th>绑定设备</th>
                         <th>创建时间</th>
+                        <th>邮箱</th>
                         <th>备注</th>
                         <th>操作</th>
                     </tr>
@@ -244,9 +290,10 @@ endif;
                             ?>
                             <span class="badge <?php echo $statusClass; ?>"><?php echo CardKey::getStatusName($item['status']); ?></span>
                         </td>
-                        <td><?php echo $item['bind_device_id'] ? htmlspecialchars(substr($item['bind_device_id'], 0, 15) . '...') : '-'; ?></td>
-                        <td><?php echo $item['create_time']; ?></td>
-                        <td><?php echo htmlspecialchars($item['remark'] ?: '-'); ?></td>
+                        <td class="card-device"><?php echo htmlspecialchars($item['bind_device_id'] ?: '-', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
+                        <td class="card-created"><?php echo $item['create_time']; ?></td>
+                        <td class="card-email"><?php echo htmlspecialchars($cardEmails[$item['id']] ?? '-', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
+                        <td class="card-remark"><?php echo htmlspecialchars($item['remark'] ?: '-'); ?></td>
                         <td>
                             <?php if ($item['status'] != 2): ?>
                             <a href="?disable=<?php echo urlencode($item['card_key']); ?>&page=<?php echo $page; ?>" class="btn btn-sm btn-secondary" onclick="return confirm('确定禁用此卡密？')">禁用</a>
@@ -547,6 +594,28 @@ document.head.appendChild(style);
 
 <style>
 /* 卡密管理页响应式优化 */
+.card-list-panel { padding-inline: 16px; }
+.card-list th, .card-list td { padding: 10px 8px; white-space: nowrap; }
+.card-list td { font-size: 13px; }
+.card-list .btn-sm { padding-inline: 10px; }
+.card-list .card-created { min-width: 90px; white-space: normal; }
+.card-list code, .card-list .card-device, .card-list .card-email, .card-list .card-remark {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.card-list code, .card-list .card-device, .card-list .card-remark {
+    font: 13px/1.6 ui-monospace, Consolas, monospace;
+}
+.card-list code { display: block; min-width: 16ch; }
+.card-list .card-device, .card-list .card-email { -webkit-user-select: all; user-select: all; }
+.card-list .card-device { min-width: calc(25ch + 16px); word-break: break-all; }
+.card-list .card-email { min-width: 12em; }
+.card-list .card-remark { min-width: calc(16ch + 16px); }
+
+@media (max-width: 1024px) {
+    .admin-main { margin-left: 0; }
+}
+
 @media (max-width: 768px) {
     /* panel-header */
     .panel-header {

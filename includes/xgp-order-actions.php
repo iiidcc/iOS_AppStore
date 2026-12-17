@@ -42,6 +42,8 @@ function xgpPayActionChoices(array $row, bool $archived=false): array
 {
     if ($archived) return ['restore'=>'恢复'];
     if (($row['route']??'')==='opcpay') {
+        if ($row['status']==='cancelled' && !empty($row['expires_at']) && (int)$row['expires_at']+180<=time())
+            return ['archive'=>'删除订单'];
         return in_array($row['status'],['paid','expired','review'],true)?['archive'=>'删除订单']:[];
     }
     if ($row['status']==='pending') return ['cancel'=>'取消订单'];

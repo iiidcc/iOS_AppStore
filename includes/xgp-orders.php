@@ -612,6 +612,24 @@ function xgpPayIssueInTransaction($db, string $number, string $tradeNo, int $cen
     return $order;
 }
 
+// List presentation only: zero lifetime is not necessarily a creation failure.
+// Keep the settlement and archive state machine unchanged. OPCPay is optional
+// and its table may not exist on stores that never enabled it.
+function xgpPayEntryFailedSql($db): string
+{
+    $table=$db->getTable('xgp_opc_orders');
+    $pdo=$db->getPdo();
+    try {
+        $pdo->query("SELECT phase FROM $table WHERE 1=0");
+    } catch (PDOException $e) {
+        if ($e->getCode()==='42S02' || ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME)==='sqlite'
+            && str_contains($e->getMessage(),'no such table'))) return '0';
+        throw $e;
+    }
+    return "(CASE WHEN t.route='opcpay' AND o.paid_at IS NULL AND x.cancelled_at IS NULL AND t.review_ref IS NULL
+        AND EXISTS(SELECT 1 FROM $table p WHERE p.order_no=o.order_no AND p.phase='FAILED') THEN 1 ELSE 0 END)";
+}
+
 function xgpPayList($db, string $search, string $status, int $page, bool $archived=false): array
 {
     require_once __DIR__.'/xgp-order-actions.php';
@@ -620,10 +638,12 @@ function xgpPayList($db, string $search, string $status, int $page, bool $archiv
     $orders = $db->getTable('xgp_pay_orders');
     $cards = $db->getTable('card_keys');
     $now = time();
+    $failed = xgpPayEntryFailedSql($db);
     $where = match ($status) {
         'paid' => 'o.paid_at IS NOT NULL',
         'pending' => 'o.paid_at IS NULL AND x.cancelled_at IS NULL AND t.review_ref IS NULL AND o.created_at+COALESCE(t.ttl,600)>(?+0)',
-        'expired' => 'o.paid_at IS NULL AND x.cancelled_at IS NULL AND t.review_ref IS NULL AND o.created_at+COALESCE(t.ttl,600)<=(?+0)',
+        'failed' => "$failed=1",
+        'expired' => "o.paid_at IS NULL AND x.cancelled_at IS NULL AND t.review_ref IS NULL AND o.created_at+COALESCE(t.ttl,600)<=(?+0) AND $failed=0",
         'review' => 'o.paid_at IS NULL AND x.cancelled_at IS NULL AND t.review_ref IS NOT NULL',
         'cancelled' => 'o.paid_at IS NULL AND x.cancelled_at IS NOT NULL',
         '' => '1=1',
@@ -655,11 +675,12 @@ function xgpPayList($db, string $search, string $status, int $page, bool $archiv
         LEFT JOIN $cards c ON c.id=o.card_id $joinIds WHERE $where";
     $total = (int)xgpPaySql($db, "SELECT COUNT(*) $source", $params)->fetchColumn();
     $offset = max(0, min($page, intdiv($total + 19, 20)) - 1) * 20;
-    $rows = xgpPaySql($db, "SELECT t.*,o.*,m.auto_issued,c.card_key,x.cancelled_at,a.revision AS action_revision,a.reissued_at$idColumn $source ORDER BY o.created_at DESC,o.order_no DESC LIMIT 20 OFFSET $offset",
+    $rows = xgpPaySql($db, "SELECT t.*,o.*,m.auto_issued,c.card_key,x.cancelled_at,a.revision AS action_revision,a.reissued_at,$failed AS entry_failed$idColumn $source ORDER BY o.created_at DESC,o.order_no DESC LIMIT 20 OFFSET $offset",
         $params)->fetchAll(PDO::FETCH_ASSOC);
     $items = [];
     foreach ($rows as $row) {
         $item = xgpPayProjectOrder($row,$now);
+        if ($row['entry_failed']) $item['entry_failed']=true;
         if (isset($row['payment_id'])) $item['payment_id']=(string)$row['payment_id'];
         if ($row['action_revision']) $item['action_revision']=(int)$row['action_revision'];
         if ($row['reissued_at']) {

@@ -1,8 +1,10 @@
 # iOS 软件源管理系统
 
-搭建自己的 iOS 软件源，支持按需订阅、自动同步、在线购卡和自动发卡。用 iPhone 或 iPad 的 Safari 获取 UDID，购卡或领卡后点击「去激活」，首页会自动填入卡密和对应的 UDID。
+搭建自己的 iOS 软件源，支持按需订阅、自动同步、在线购卡和自动发卡。购卡或领卡后点「去激活」，核对卡密和设备 UDID。激活成功后直接进入应用中心，页面会显示授权到期时间。
 
-[**下载完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [查看发布说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
+[**下载最新版完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [更新说明](https://github.com/iiidcc/ios-source-manager/releases/latest) · [SHA-256 校验文件](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip.sha256)
+
+**v1.0.8** · 激活成功直达应用中心，一人付待付款页支持取消订单。[查看本版更新与升级步骤](https://github.com/iiidcc/ios-source-manager/releases/tag/v1.0.8)
 
 | 首页与卡密激活 | 应用中心 | 订阅源管理 |
 | :---: | :---: | :---: |
@@ -84,6 +86,8 @@
 | 一人付 | 在[官网](https://ai6666.com/opcpay/)配置时长包，进入「支付管理 → 一人付」，填项目 API Key 并「读取套餐」。月、季、年包与本站同价、同周期套餐一对一关联，不支持永久卡。开启邮件中心并开放站内正式购买后点「保存并启用」。付款与权益均确认后发卡。 |
 
 买家可在所选套餐支持的渠道中选择。左侧「订单管理」查看订单和异常，「营收统计」查看正式订单收入。
+
+**一人付取消订单**：未付款时，在付款码下方点击「取消订单」并确认。取消只关闭本站付款入口，不撤销平台交易，也不会退款。请勿再用原付款码。本站会保留原单，继续核对至付款截止时间后 3 分钟；若已付款，以平台交易和权益核验结果为准。核对期间同一邮箱不能再次下单，页面会提示重试时间。
 
 #### 邮箱查单与通知
 
