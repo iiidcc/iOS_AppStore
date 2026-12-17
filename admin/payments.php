@@ -149,6 +149,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $target = 'payments.php?tab=products';
             $message = '套餐已保存。已生成的订单不受此次修改影响。';
             logOperation('套餐管理', '保存套餐 #' . $id);
+        } elseif ($action === 'delete_product') {
+            $target = 'payments.php?tab=products';
+            $id = $value($_POST, 'id');
+            if ($tab !== 'products' || $value($_POST, 'confirmed') !== '1' ||
+                !preg_match('/\A[1-9][0-9]{0,9}\z/', $id) || (int)$id > 2147483647) {
+                throw new InvalidArgumentException('请先在套餐列表中确认要删除的套餐。');
+            }
+            xgpPayEnsure($db);
+            xgpPayDeletePlan($db, (int)$id, $value($_POST, 'revision'));
+            $message = '套餐已删除，原有订单和已发卡密均已保留。';
+            logOperation('套餐管理', '删除套餐 #' . $id);
         } elseif (in_array($action,['cancel','archive','restore','reissue'],true)) {
             $target = $ordersUrl . '&page=' . $page;
             if ($tab!=='orders' || xgpPayNotifyUrl()==='' || $value($_POST,'verified')!=='1') {
@@ -214,6 +225,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'refresh' => '暂时无法核对支付结果，请稍后再查。',
             'approve' => '核款未完成，请刷新并检查订单状态和对应流水。',
             'product' => '无法保存套餐，请检查套餐内容及数据库权限。',
+            'delete_product' => '暂时无法删除套餐，请刷新列表并检查一人付关联及数据库权限。',
             default => '配置处理失败，请检查密钥、证书、扩展及存储目录权限。'
         };
     }
@@ -307,7 +319,11 @@ try {
     $warning = '支付信息暂时无法读取，请检查支付配置和数据库权限。';
 }
 
-renderHeader('支付管理', 'payments');
+if ($tab === 'settings') {
+    renderHeader('支付管理', 'payments', 'alipay');
+} else {
+    renderHeader($tabs[$tab], 'pay_' . $tab);
+}
 ?>
 <style>
 .xpay {color:var(--gray-800);max-width:1160px;font-size:14px;line-height:1.6}
@@ -316,9 +332,6 @@ renderHeader('支付管理', 'payments');
 .xpay fieldset{border:0}
 .xpay a:not(.btn){color:#1d58b5;text-decoration:none}
 .xpay a:not(.btn):hover{text-decoration:underline;text-underline-offset:4px}
-.xpay .xp-tabs{display:flex;gap:26px;margin:0 0 20px;border-bottom:1px solid var(--gray-200)}
-.xpay .xp-tabs a{display:flex;align-items:center;justify-content:center;gap:7px;border-bottom:3px solid transparent;padding:5px 3px 13px;font-size:15px;font-weight:600;color:var(--gray-600)}
-.xpay .xp-tabs a:hover,.xpay .xp-tabs [aria-current]{color:#1d58b5;border-color:#367aeb;text-decoration:none!important}
 .xpay .xp-card{border:1px solid var(--gray-200);background:white;border-radius:14px;margin-bottom:18px;overflow:hidden}
 .xpay .xp-block{padding:22px 24px}
 .xpay .xp-block+.xp-block{border-top:1px solid var(--gray-200)}
@@ -483,9 +496,6 @@ renderHeader('支付管理', 'payments');
 .xpay .xp-modes label{flex:1 1 0;min-height:38px;padding:5px 2px;font-size:13px}
 .xpay .xp-rules{gap:12px}
 .xpay .xp-rules .xp-field{font-size:13px}
-.xpay .xp-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0}
-.xpay .xp-tabs a{padding:6px 0 10px;font-size:13px}
-.xpay .xp-tabs svg{display:none}
 .xpay .xp-table,.xpay .xp-table tbody{display:block}
 .xpay .xp-table thead{display:none}
 .xpay .xp-table tr{display:block;padding:12px 16px;border-top:1px solid var(--gray-200)}
@@ -500,28 +510,13 @@ renderHeader('支付管理', 'payments');
 }
 </style>
 <div class="xpay">
-<nav class="xp-tabs" aria-label="支付管理">
-    <?php
-    $icons = [
-        'settings'=>'M4 7h6m4 0h6M4 17h9m4 0h3M10 4v6h4V4zM13 14v6h4v-6z',
-        'products'=>'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 4.3l9 5',
-        'orders'=>'M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h6',
-        'stats'=>'M4 4v16h16M9 15v-3M14 15V6M19 15V9'
-    ];
-    foreach ($tabs as $key=>$title): ?>
-        <a href="payments.php?tab=<?= $key ?>" <?= $tab===$key ? 'aria-current="page"' : '' ?>>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="<?= $icons[$key] ?>"/></svg><?= $title ?>
-        </a>
-    <?php endforeach; ?>
-</nav>
 <?= getPrgMessage() ?>
-<?php if (!$warning && in_array($tab,['settings','products'],true)): ?>
+<?php if (!$warning && $tab === 'settings'): ?>
 <section class="xp-card">
     <div class="xp-block xp-row xp-between">
         <div><h3>实付测试 <span class="xp-tag <?= $private?'xp-pending':'xp-blue' ?>"><?= $private?'仅管理员实测 · 已暂停购买':'未暂停购买' ?></span></h3>
         <p class="xp-note"><?= $private?'可保存正式 APPID 和密钥，保存不会开放购买。原订单可继续查询和结算。':'先切换到「仅管理员实测」，再保存正式资料。进入测试页不会自动暂停购买。' ?></p></div>
         <div class="xp-live-tools">
-        <?php if ($tab==='settings'): ?>
             <form method="post" id="xp-visibility">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="visibility">
@@ -533,8 +528,7 @@ renderHeader('支付管理', 'payments');
                 if (!confirm(open?'将按已保存设置恢复买家购买入口。确认开放？':'暂停买家新下单，保留原订单。请先保存或记下未提交的内容。确认切换？')) event.preventDefault();
             });
             </script>
-        <?php else: ?><a href="payments.php?tab=settings">设置购买状态</a><?php endif; ?>
-        <a class="btn btn-secondary" href="../buy.php?live_test=1" target="_blank" rel="noopener noreferrer">¥0.01–¥0.10 实付测试 →</a>
+        <a class="btn btn-secondary" href="../buy.php?live_test=1" target="_blank" rel="noopener noreferrer">各渠道实付测试 →</a>
         </div>
     </div>
 </section>
@@ -582,7 +576,7 @@ renderHeader('支付管理', 'payments');
             </div>
         </fieldset>
         <div class="xp-row xp-between xp-note xp-method-hint" id="pay-external" <?= !$onsite ? '' : 'hidden' ?>>
-            <span><?= $host ? '前往 ' . $h($host) . ' 购买卡密。切换支付方式将保留此地址。' : '未设置发卡地址，购买入口将隐藏。' ?></span>
+            <span><?= $host ? '保存后，用户点击「购买卡密」会跳转到已设置的外部发卡平台。切换到站内支付不会清除发卡地址。' : '请先设置有效的发卡地址，否则保存为外部发卡后，用户将看不到「购买卡密」入口。' ?></span>
             <a href="sources.php">设置发卡地址 →</a>
         </div>
         <button type="submit" name="action" value="save" id="pay-save" class="btn btn-primary xp-top" <?= $onsite?'hidden disabled':'' ?>>保存为外部发卡</button>
@@ -1164,11 +1158,49 @@ renderHeader('支付管理', 'payments');
                     <td data-label="售价">¥ <?= $h(xgpPayMoney((int)$row['cents'])) ?></td>
                     <td data-label="排序"><?= (int)$row['sort'] ?></td>
                     <td data-label="状态"><span class="xp-tag <?= $row['enabled'] ? 'xp-paid' : 'xp-expired' ?>"><?= $row['enabled'] ? '在售' : '已下架' ?></span></td>
-                    <td data-label="操作"><a href="payments.php?tab=products&amp;edit=<?= (int)$row['id'] ?>" class="btn btn-sm btn-secondary">编辑</a></td>
+                    <td data-label="操作">
+                        <a href="payments.php?tab=products&amp;edit=<?= (int)$row['id'] ?>" class="btn btn-sm btn-secondary">编辑</a>
+                        <button type="button" class="btn btn-sm btn-danger" data-remove-plan="<?= (int)$row['id'] ?>"
+                            data-revision="<?= $h(xgpPayPlanRevision($row)) ?>"
+                            data-summary="<?= $h($row['name'].' · '.($row['days'] ? $row['days'].' 天' : '永久').' · ¥'.xgpPayMoney((int)$row['cents'])) ?>"
+                            aria-haspopup="dialog">删除</button>
+                    </td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
         </table>
+        <dialog id="xp-confirm" aria-labelledby="xp-remove-plan-title">
+            <form method="post" action="payments.php?tab=products" autocomplete="off">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="delete_product">
+                <input type="hidden" name="id">
+                <input type="hidden" name="revision">
+                <h3 id="xp-remove-plan-title">确认删除套餐？</h3>
+                <p><strong id="xp-remove-plan-name"></strong></p>
+                <p class="xp-note">删除后不能恢复该套餐。已创建的订单保留原价格和授权时间，已发卡密不受影响。</p>
+                <div class="xp-row xp-top">
+                    <button type="button" class="btn btn-secondary" autofocus>取消</button>
+                    <button type="submit" class="btn btn-danger" name="confirmed" value="1">确认删除</button>
+                </div>
+            </form>
+        </dialog>
+        <script>
+        (() => {
+            const dialog = document.getElementById('xp-confirm');
+            const form = dialog.querySelector('form');
+            const confirmButton = form.querySelector('[name=confirmed]');
+            form.querySelector('[type=button]').onclick = () => dialog.close();
+            for (const button of document.querySelectorAll('[data-remove-plan]')) {
+                button.onclick = () => {
+                    form.elements.namedItem('id').value = button.dataset.removePlan;
+                    form.elements.namedItem('revision').value = button.dataset.revision;
+                    document.getElementById('xp-remove-plan-name').textContent = button.dataset.summary;
+                    if (typeof dialog.showModal === 'function') dialog.showModal();
+                    else if (window.confirm('确认删除「' + button.dataset.summary + '」？删除后无法恢复。已创建的订单和卡密保留。')) confirmButton.click();
+                };
+            }
+        })();
+        </script>
     <?php endif; ?>
 </section>
 <?php elseif ($tab === 'orders'): ?>
@@ -1224,7 +1256,7 @@ renderHeader('支付管理', 'payments');
                     <td data-label="订单号">
                         <code><?= $h($row['number']) ?></code>
                         <?php if (isset($row['payment_id'])): ?><small>转账备注 · 订单 ID <code><?= $h($row['payment_id']) ?></code></small><?php endif; ?>
-                        <small><?= $transfer ? '免挂支付 · ' : '' ?><?= $h($routes[$method] ?? '其他') ?></small>
+                        <small><?= $transfer ? '免挂支付 · ' : '' ?><?= $method==='opcpay'?'一人付':$h($routes[$method] ?? '其他') ?></small>
                         <?php if (!$transfer && $row['trade_no']): ?><small>交易号 <code><?= $h($row['trade_no']) ?></code></small><?php endif; ?>
                         <?php if ($method==='balance'): ?>
                             <small>按金额区分 · 免填备注</small>
@@ -1251,7 +1283,7 @@ renderHeader('支付管理', 'payments');
                         <span class="xp-tag xp-<?= $h($row['status']) ?>"><?= $h($statuses[$row['status']]) ?></span>
                         <?php if (!empty($row['sandbox'])): ?><span class="xp-tag xp-blue">沙箱</span><?php endif; ?>
                         <?php if (!empty($row['live_test'])): ?><span class="xp-tag xp-blue">实付测试 · 不发卡</span><?php endif; ?>
-                        <?php if ($transfer && !empty($row['evidence'])): ?>
+                        <?php if (($transfer || $method==='opcpay') && !empty($row['evidence'])): ?>
                             <small class="xp-evidence"><?= $h($row['evidence']) ?></small>
                         <?php endif; ?>
                         <?php if ($review && empty($row['review_ref'])): ?>
@@ -1404,7 +1436,7 @@ renderHeader('支付管理', 'payments');
                 <strong class="xp-tally"><?= (int)$stats['pending'] ?></strong> 笔
             </div>
         </div>
-        <p class="xp-note xp-top">按本站确认到账的时间统计订单金额，不含实付测试、沙箱及外部发卡平台交易。实际结算以支付宝账单为准。</p>
+        <p class="xp-note xp-top">按本站确认到账的时间统计订单金额，不含实付测试、沙箱及外部发卡平台交易。实际结算以各支付渠道账单为准。</p>
     </div>
 </section>
 <?php endif; ?>

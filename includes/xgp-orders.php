@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/xgp-pay-monitor.php';
+require_once __DIR__.'/xgp-mail.php';
 
 // Local purchase records. No merchant keys, buyer identifiers or raw lookup
 // credentials belong here. The only copy of a usable card is in card_keys.
@@ -134,6 +135,50 @@ function xgpPaySavePlan($db, array $plan): int
     return $plan['id'];
 }
 
+// The purchase quote excludes presentation fields. Deleting must also reject
+// changes to ordering, recommendation and availability since the list was read.
+function xgpPayPlanRevision(array $plan): string
+{
+    return hash('sha256', json_encode([
+        (int)$plan['id'], xgpPayPlanQuote($plan), (int)$plan['sort'],
+        (int)$plan['featured'], (int)$plan['enabled']
+    ], JSON_THROW_ON_ERROR));
+}
+
+function xgpPayDeletePlan($db, int $id, string $revision): void
+{
+    if ($id < 1 || !preg_match('/\A[a-f0-9]{64}\z/D', $revision)) {
+        throw new InvalidArgumentException('请刷新套餐列表并重新确认删除。');
+    }
+    $pdo = $db->getPdo();
+    $plans = $db->getTable('xgp_pay_plans');
+    $lock = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+    $pdo->beginTransaction();
+    try {
+        // Same lock and acquisition order as xgpOpcChange. A binding cannot
+        // appear between this check and deletion, even for a disabled channel.
+        xgpPayEnsureWatch($db, 'opc:config');
+        $plan = xgpPaySql($db, "SELECT id,name,days,cents,sort,featured,enabled FROM $plans WHERE id=?$lock", [$id])
+            ->fetch(PDO::FETCH_ASSOC);
+        if (!$plan || !hash_equals(xgpPayPlanRevision($plan), $revision)) {
+            throw new InvalidArgumentException('套餐已修改或已删除，请刷新列表后重新核对。');
+        }
+        $opc = xgpOpcConfig($db);
+        if (isset($opc['mapping'][$id]) || isset($opc['bindings'][$id])) {
+            throw new InvalidArgumentException('该套餐已关联一人付。请先到「一人付」将此套餐改为「不关联」并保存，再删除。');
+        }
+        // Only the catalogue row is removed. Orders retain their original
+        // name, duration, price and plan_id, including any still awaiting payment.
+        if (xgpPaySql($db, "DELETE FROM $plans WHERE id=?", [$id])->rowCount() !== 1) {
+            throw new InvalidArgumentException('套餐已变化，请刷新列表后再操作。');
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+}
+
 /** Separate per-minute checkout limits. The conditional update handles concurrent requests. */
 function xgpPayReserve($db, string $visitor, bool $liveTest=false): bool
 {
@@ -205,6 +250,7 @@ function xgpPayGuardOutstanding($db, string $route, string $recipient, bool $san
         WHERE o.sandbox=? AND ((o.paid_at IS NULL AND o.created_at>?
         AND o.created_at+COALESCE(t.ttl,600)>(?+0) $scope) $paidFace)",$params);
     foreach ($others->fetchAll(PDO::FETCH_ASSOC) as $old) {
+        if ($old['route']==='opcpay') continue; // distinct provider, not a personal balance/ledger account
         $other = $old['recipient'] ?? '';
         if ($old['route']==='alipay' && $other==='' && function_exists('xgpPayRead')) {
             // Orders predating recipient tracking for face-to-face payments.
@@ -237,6 +283,7 @@ function xgpPayLiveSlot($db, string $recipient, ?int $now=null): array
     $rows=xgpPaySql($db,"SELECT o.cents,MAX(o.created_at+COALESCE(t.ttl,600)+120) AS release_at
         FROM $orders o LEFT JOIN $terms t ON t.order_no=o.order_no
         WHERE o.sandbox=0 AND o.cents BETWEEN 1 AND ? AND o.created_at>?
+        AND (t.route IS NULL OR t.route<>'opcpay')
         AND ((?+0)=0 OR t.recipient IS NULL OR t.recipient='' OR t.recipient=? OR SUBSTR(t.recipient,1,1)='u')
         GROUP BY o.cents",[XGP_LIVE_MAX_FEN,$now-1920,(int)$known,$recipient]);
     $held=[];
@@ -308,7 +355,7 @@ function xgpPayAllocateOrderId($db, string $number): string
     return $id;
 }
 
-function xgpPayCreate($db, int $planId, string $channel, string $token, bool $sandbox = false, ?string $quote = null, array $cfg = [], bool $liveTest = false, bool $webCheckout = false): array
+function xgpPayCreate($db, int $planId, string $channel, string $token, bool $sandbox = false, ?string $quote = null, array $cfg = [], bool $liveTest = false, bool $webCheckout = false, array $buyer = []): array
 {
     $route = $cfg['route'] ?? 'alipay';
     if (!in_array($route, ['alipay','balance','bill','hybrid'], true)) throw new InvalidArgumentException('购买方式未开启。');
@@ -343,6 +390,9 @@ function xgpPayCreate($db, int $planId, string $channel, string $token, bool $sa
             if (!$liveCents) throw new OverflowException('全部实测金额均在保留期。');
         }
         $number = xgpPayInsert($db,$planId,$channel,$token,$sandbox,$quote,$liveTest,$liveCents);
+        if (!$sandbox && !$liveTest && ($buyer || $webCheckout)) {
+            xgpMailBind($db,$number,$token,$buyer);
+        }
         xgpPayFreezeTerms($db,$number,$route,$recipient,$options,$cfg['seller_id'] ?? '');
         $order = xgpPayOrder($db,$number) ?? throw new RuntimeException('无法读取刚创建的订单。');
         $pdo->commit();
@@ -406,8 +456,12 @@ function xgpPaySetQr($db, string $number, string $qr): void
 function xgpPayProjectOrder(array $row, int $now): array
 {
     $liveTest = str_starts_with($row['order_no'],'T');
+    // Only OPCPay tests buy real duration SKUs. Missing terms still fail
+    // closed under the original Alipay 1–10 fen / zero-day constraint.
+    $opcTest = $liveTest && ($row['route'] ?? '') === 'opcpay';
     if ($liveTest !== ((int)$row['plan_id']===0) || ($liveTest &&
-        ((int)$row['cents']<1 || (int)$row['cents']>XGP_LIVE_MAX_FEN || (int)$row['days']!==0
+        ((int)$row['cents']<1 || (int)$row['cents']>($opcTest ? 99999999 : XGP_LIVE_MAX_FEN)
+        || ($opcTest ? !in_array((int)$row['days'],[30,90,365],true) : (int)$row['days']!==0)
         || $row['sandbox'] || isset($row['card_id']) || isset($row['card_hash'])))) {
         throw new RuntimeException('实付测试标记与订单不符。');
     }
@@ -467,7 +521,7 @@ function xgpPayCancel($db,string $number,string $token): array
     $watch = $db->getTable('xgp_pay_watch');
     $cancel = $db->getTable('xgp_pay_cancel');
     $order = xgpPayOrder($db,$number,$token);
-    if (!$order || $order['route']==='alipay') throw new InvalidArgumentException('该订单不支持取消。');
+    if (!$order || !in_array($order['route'],['balance','bill','hybrid'],true)) throw new InvalidArgumentException('该订单不支持取消。');
     $recipient = xgpPaySql($db,"SELECT recipient FROM $terms WHERE order_no=?",[$number])->fetchColumn();
     $key = xgpPayWatchKey($order['route'],$recipient,$order['channel']);
     $pdo = $db->getPdo();
@@ -507,6 +561,7 @@ function xgpPaySettle($db, string $number, string $tradeNo, int $cents, string $
         }
         $order = xgpPayIssueInTransaction($db,$number,$tradeNo,$cents,$channel,null);
         $pdo->commit();
+        xgpMailAfterCommit($db);
         return $order;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -546,12 +601,13 @@ function xgpPayIssueInTransaction($db, string $number, string $tradeNo, int $cen
         $type = match ($days) { 0 => 4, 365 => 3, 90 => 2, 30 => 1, default => 5 };
         $card = 'IOS' . strtoupper(bin2hex(random_bytes(14)));
         xgpPaySql($db, "INSERT INTO $cards (card_key,card_type,status,expire_days,create_time,remark)
-            VALUES (?,?,0,?,?,?)", [$card,$type,$days ?: 36500,date('Y-m-d H:i:s',$now),'支付宝订单 ' . $number]);
+            VALUES (?,?,0,?,?,?)", [$card,$type,$days ?: 36500,date('Y-m-d H:i:s',$now),($order['route']==='opcpay'?'一人付订单 ':'支付宝订单 ') . $number]);
         $cardId = (int)$pdo->lastInsertId();
         $bound = xgpPaySql($db, "UPDATE $orders SET card_id=?,card_hash=? WHERE order_no=? AND card_id IS NULL",
             [$cardId,hash('sha256',$card),$number]);
         if (!$cardId || $bound->rowCount() !== 1) throw new RuntimeException('发卡未完成。');
         $order['card_key'] = $card;
+        xgpMailIssued($db,$number);
     }
     return $order;
 }

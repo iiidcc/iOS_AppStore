@@ -7,6 +7,7 @@
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../includes/class.database.php';
 require_once __DIR__ . '/../includes/xgp-origin.php';
+require_once __DIR__ . '/../includes/xgp-brand.php';
 require_once __DIR__ . '/common.php';
 
 /**
@@ -117,9 +118,37 @@ function uploadIcon($file) {
 }
 
 checkAdminLogin();
+header('Cache-Control: private, no-store');
 
 $db = Database::getInstance();
 $message = '';
+
+// payURL stores only the external shop. Use the same effective destination
+// as the storefront without writing a generated URL back to that setting.
+function sourcePurchaseField(array $settings): array {
+    $route = $settings['xgp_pay_route'] ?? 'external';
+    if ($route === 'private') {
+        return ['mode'=>'private', 'label'=>'仅管理员实测', 'value'=>'',
+            'placeholder'=>'已暂停公开购买', 'tip'=>'买家暂时看不到购买入口，原发卡地址已保留。'];
+    }
+    if ($route === 'alipay') {
+        $url = xgpPurchaseUrl('', $route);
+        return ['mode'=>'onsite', 'label'=>'站内支付', 'value'=>$url,
+            'placeholder'=>'请检查本站网址', 'tip'=>$url !== ''
+                ? '已自动使用本站购买页。切回外部发卡后可继续编辑原地址。'
+                : '暂时无法生成本站购买地址，请检查站点网址。'];
+    }
+    return ['mode'=>'external', 'label'=>'外部发卡', 'value'=>(string)($settings['payURL'] ?? ''),
+        'placeholder'=>'https://example.com/shop/', 'tip'=>'填写外部发卡平台的购买链接，留空则隐藏购买入口。'];
+}
+
+// Recheck just this field when returning from payment settings in another tab.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['purchase_state'] ?? '') === '1') {
+    $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ('xgp_pay_route','payURL')");
+    header('Content-Type: application/json; charset=UTF-8');
+    echo json_encode(sourcePurchaseField(array_column($rows, 'value', 'name')), JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
 
 // 软件源配置项定义
 $configFields = [
@@ -147,6 +176,9 @@ foreach ($feedFields as $key) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_config'])) {
     $changes = $_POST;
+    if (!is_string($changes['csrf_token'] ?? null) || !validateCsrfToken($changes['csrf_token'])) {
+        $message = showMessage('页面已过期，请刷新后重新保存。', 'warning');
+    }
     foreach ($feedFields as $key) {
         $modeKey = $key . '_mode';
         if (!isset($changes[$modeKey])) {
@@ -167,6 +199,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_config'])) {
         }
         $db->beginTransaction();
         try {
+            if (array_key_exists('payURL', $changes)) {
+                // A form left open before a channel change must not replace the saved shop.
+                $lock = $db->getPdo()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+                $route = $db->fetch("SELECT value FROM " . $db->getTable('config') . " WHERE name=?" . $lock, ['xgp_pay_route']);
+                if (!in_array($route['value'] ?? '', ['', 'external'], true) || !is_string($changes['payURL'])) {
+                    unset($changes['payURL']);
+                } else {
+                    $changes['payURL'] = trim($changes['payURL']);
+                }
+            }
             foreach ($configFields as $name => $field) {
                 if (!isset($changes[$name])) continue;
                 $value = $changes[$name];
@@ -192,6 +234,7 @@ $configRows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config')
 foreach ($configRows as $row) {
     $currentConfig[$row['name']] = (string)($row['value'] ?? '');
 }
+$purchase = sourcePurchaseField($currentConfig);
 
 function renderFeedAddress(string $key, string $label, array $settings): void {
     $auto = xgpFeedAuto($settings, $key);
@@ -225,6 +268,7 @@ renderHeader('软件源配置', 'sources');
     </div>
     <div class="panel-body">
         <form method="POST" enctype="multipart/form-data">
+            <?= csrfField() ?>
             <input type="hidden" name="save_config" value="1">
             
             <div class="config-section">
@@ -276,10 +320,17 @@ renderHeader('软件源配置', 'sources');
                     </div>
                 </div>
                 <div class="form-row">
-                    <div class="form-group">
-                        <label>解锁发卡地址</label>
-                        <input type="text" name="payURL" class="form-control" placeholder="https://example.com/shop/" value="<?php echo htmlspecialchars($currentConfig['payURL']); ?>">
-                        <div class="form-tip">外部发卡平台地址。<a href="payments.php">支付管理</a> 可切换到本站支付宝，原地址会保留。</div>
+                    <div class="form-group shop-address">
+                        <div class="feed-heading">
+                            <label for="payURL">解锁发卡地址</label>
+                            <a class="shop-mode" href="payments.php" title="前往支付管理" id="shop-mode"><?= htmlspecialchars($purchase['label']) ?></a>
+                        </div>
+                        <input id="payURL" type="text" inputmode="url" autocomplete="off" class="form-control"
+                               <?= $purchase['mode'] === 'external' ? 'name="payURL"' : 'readonly' ?>
+                               data-mode="<?= $purchase['mode'] ?>" aria-describedby="shop-tip"
+                               placeholder="<?= htmlspecialchars($purchase['placeholder']) ?>"
+                               value="<?= htmlspecialchars($purchase['value'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <div class="form-tip"><span id="shop-tip" aria-live="polite"><?= htmlspecialchars($purchase['tip']) ?></span> <a href="payments.php">支付管理 →</a></div>
                     </div>
                     <?php renderFeedAddress('unlockURL', '解锁接口地址', $currentConfig); ?>
                 </div>
@@ -339,7 +390,8 @@ renderHeader('软件源配置', 'sources');
 .feed-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
 .feed-heading label { margin: 0; }
 .feed-heading select { font: inherit; font-size: 13px; color: inherit; background: transparent; border: 1px solid var(--gray-300); border-radius: 6px; padding: 3px 6px; }
-.feed-address input[readonly] { background: var(--gray-50); }
+.feed-address input[readonly], .shop-address input[readonly] { background: var(--gray-50); }
+.shop-mode { padding: 3px 9px; font-size: 12px; line-height: 18px; border-radius: 6px; background: #edf4ff; color: #205bc1; text-decoration: none; }
 /* 软件源设置页响应式优化 */
 .form-row {
     display: flex;
@@ -452,6 +504,31 @@ renderHeader('软件源配置', 'sources');
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
+    const shop = document.getElementById('payURL');
+    let request = 0;
+    async function refreshShop() {
+        if (document.hidden) return;
+        const sequence = ++request;
+        try {
+            const response = await fetch('sources.php?purchase_state=1', {cache:'no-store', redirect:'error'});
+            if (!response.ok) return;
+            const field = await response.json();
+            if (sequence !== request || !['external','onsite','private'].includes(field.mode)) return;
+            // Preserve an unsaved external address when switching browser tabs.
+            if (shop.dataset.mode === 'external' && field.mode === 'external' && shop.value !== shop.defaultValue) return;
+            shop.dataset.mode = field.mode;
+            shop.readOnly = field.mode !== 'external';
+            if (shop.readOnly) shop.removeAttribute('name');
+            else shop.name = 'payURL';
+            shop.value = shop.defaultValue = field.value;
+            shop.placeholder = field.placeholder;
+            document.getElementById('shop-mode').textContent = field.label;
+            document.getElementById('shop-tip').textContent = field.tip;
+        } catch (_) { /* The server always checks the active mode again on save. */ }
+    }
+    document.addEventListener('visibilitychange', refreshShop);
+    window.addEventListener('pageshow', event => { if (event.persisted) refreshShop(); });
+
     document.querySelectorAll('.feed-address').forEach(function(group) {
         const mode = group.querySelector('select');
         const input = group.querySelector('input');

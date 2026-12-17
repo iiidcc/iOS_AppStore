@@ -3,6 +3,13 @@
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:radial-gradient(ellipse 72% 58% at 94% -6%,#d1f3ed,transparent),radial-gradient(ellipse 54% 46% at 8% -8%,#fce5e0,transparent),#f5f7f9}
 [hidden]{display:none!important}
+.live-plans{margin-top:20px;padding-top:18px;border-top:1px solid #e2e8f0}
+.live-plans .plans{grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:10px;margin:12px 0}
+.live-plans .tile{padding:14px;min-width:0;overflow-wrap:anywhere}
+.live-plans .price{font-size:clamp(18px,2vw,24px)}
+#live-channels dd{text-align:right}
+#live-channels a{color:var(--teal)}
+@media(max-width:560px){.live-plans .plans{grid-template-columns:1fr}.live-plans .tile{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 30px 12px 12px}.live-plans .price{margin:0 0 0 auto}.live-plans .term{display:none}}
 button,input{font:inherit;accent-color:var(--teal)}
 a,button{color:var(--teal);font-weight:600;text-decoration:none;cursor:pointer;padding:0;border:0;background:none}
 a:hover,button:not(:disabled):hover{filter:brightness(.86);text-decoration:underline}
@@ -91,6 +98,8 @@ dd{text-align:right;overflow-wrap:anywhere;font-weight:600}
 .method i{margin-left:auto;color:#1875e4;font-size:18px;line-height:1}
 .pay-option input[type=radio]:not(:checked)+.method i:before{display:block;content:"";width:14px;height:14px;border:1.5px solid #c8d3da;border-radius:50%}
 .ali{flex:none;display:grid;place-items:center;background:#1677ff;color:white;font-size:18px;line-height:1;border-radius:8px;width:31px;height:31px}
+.ali.opc-icon{background:linear-gradient(145deg,#477bff,#224acf);font:700 13px/1 system-ui,sans-serif;letter-spacing:-.04em}
+#open-opcpay{margin:11px 0 3px;background:#2358dd;font-size:15px;height:44px;white-space:normal}
 .sub{display:block;font-weight:400;font-size:12px}
 .pay-deadline{color:var(--muted);font-size:13px;margin-bottom:16px}
 .pay-deadline strong{font-weight:400}
@@ -142,17 +151,36 @@ dialog::backdrop{background:#092e3c61;backdrop-filter:blur(4px)}
 .receipt code{display:block;font-size:13px;overflow-wrap:anywhere;margin:3px 0}
 .receipt p{margin-top:5px}
 #feedback:not(:empty),.form-error:not(:empty){color:#a94516;font-size:14px;margin-top:9px;overflow-wrap:anywhere}
-#receipt{font-size:14px}
 #success .check{background:var(--soft);border-radius:50%;width:55px;line-height:55px;margin:15px auto;color:var(--teal);font-size:28px}
 #card-label{margin:0 0 7px;font-size:13px;color:var(--teal);font-weight:650}
 #card{background:var(--soft);color:var(--ink);border-radius:12px;padding:15px;font:600 16px/1.6 monospace;overflow-wrap:anywhere;user-select:all;margin-bottom:14px}
 #activate{margin-top:14px}
 #lookup{width:min(470px,94vw)}
 #lookup-title{font-size:21px}
-.history-tip,#recover p{font-size:13px;margin:6px 0 0}
+.query-switch{display:flex;gap:4px;padding:4px;margin:16px 0;background:#eff3f6;border-radius:12px}
+.query-switch button{flex:1;min-height:38px;color:var(--muted);border-radius:9px;font-size:14px}
+.query-switch [aria-pressed=true]{color:var(--teal);background:white;box-shadow:0 1px 4px #1837471a}
+.query-switch i{margin-right:4px}
+#device-form label{font-size:14px;font-weight:650}
+#device-form .entry{margin-top:7px}
+#device-form button{background:var(--teal);color:white;min-height:39px}
+#device-query{font-size:16px}
+#device-hint,#device-message:not(:empty),.device-foot{font-size:13px;margin:9px 0;line-height:1.65}
+#device-message[data-error]{color:#a22c25}
+#device-results .device-summary,#device-results article{padding:14px 16px;margin:12px 0;border:1px solid var(--line);border-radius:13px}
+#device-results .device-summary{background:var(--soft);color:var(--teal);border:0}
+#device-results h3,#device-results dl div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+#device-results h3 span{font-size:13px;font-weight:600;color:var(--muted)}
+#device-results [data-state=active],#device-results [data-state=current]{color:var(--teal)}
+#device-results [data-state=expired],#device-results [data-state=disabled],#device-results [data-state=blocked]{color:#99441a}
+#device-results dl{margin:7px 0 0}
+#device-results dl div{font-size:13px;margin:4px 0 0}
+#device-results dd{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0;user-select:text}
+#device-results button{font-size:14px;min-height:36px;margin-top:4px}
+.history-tip{font-size:13px;margin:6px 0 0}
 .history-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0 5px;font-size:13px}
 .history-tools button{min-height:36px}
-#history-clear{color:var(--muted);font-weight:400}
+#sandbox-history{font-size:13px;min-height:36px;margin-top:10px}
 #history-info:not(:empty){padding:14px;color:var(--teal);background:var(--soft);font-size:14px;border-radius:10px;text-align:center}
 #history button{width:100%;border-top:1px solid var(--line);padding:14px 0;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere;color:var(--ink)}
 #history button:hover{text-decoration:none}
@@ -164,8 +192,6 @@ dialog::backdrop{background:#092e3c61;backdrop-filter:blur(4px)}
 #history button:hover span:last-child small{text-decoration:underline}
 #history-back{font-size:14px;margin-top:10px;padding:5px}
 #cancel-order{margin:10px 16px 0 0;padding:5px;color:#9b4111;font-size:14px}
-#recover{border-top:1px solid var(--line);padding-top:16px;margin-top:10px}
-#recover label{font-weight:600}
 @media(max-width:900px){
 .layout{grid-template-columns:minmax(0,1fr) 312px;gap:14px}.panel{padding:20px}.tile{padding:15px}.tick{top:16px;right:12px}.price{font-size:28px}.plans{gap:10px}}
 @media(max-width:736px){
@@ -194,3 +220,26 @@ dialog{max-height:94dvh}
 #save{margin:0;font-size:13px}
 #payment-note{margin:9px 0;padding:7px 10px}
 .receipt{margin-top:11px;padding-top:10px}}
+/* Verified email checkout and order lookup. */
+#mail-checkout{border-top:1px solid var(--line);padding-top:20px;margin-bottom:20px}
+.mail-box h3 small{margin-left:4px;color:var(--teal);font-size:12px;font-weight:500}
+.mail-box .entry{min-height:48px}
+.mail-box .entry input{padding-block:6px}
+.mail-box .entry button{min-width:102px;min-height:38px}
+.mail-box .mail-code button{color:white;background:var(--teal)}
+.mail-box button:focus-visible{outline-offset:-3px}
+.mail-confirmed{margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--teal);background:var(--soft);padding:12px 14px;border-radius:11px;font-size:14px;overflow-wrap:anywhere}
+.mail-switch{flex:none;font-size:13px}
+.mail-box .mail-feedback:not(:empty),.mail-box .muted{font-size:13px;line-height:1.6;margin:7px 0 0}
+.mail-feedback{color:var(--teal)}
+.mail-feedback.bad{color:#a22c25}
+.mail-sub{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#4a616b;margin-top:10px;cursor:pointer}
+.mail-sub input{width:15px;height:15px;margin:0}
+#mail-lookup h3{font-size:14px;margin:16px 0 8px;color:var(--ink)}
+#mail-resend{margin-top:12px;font-size:14px}
+@media(max-width:640px){
+ #mail-checkout{padding-top:15px;margin-bottom:15px}
+ .mail-box .entry button{padding:8px 9px;min-width:86px;font-size:13px}
+ .mail-confirmed{padding:10px;font-size:13px}
+ .mail-box .mail-feedback:not(:empty),.mail-box .muted{font-size:12px}
+}

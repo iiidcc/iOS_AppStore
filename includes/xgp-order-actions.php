@@ -41,6 +41,9 @@ function xgpPayActionStamp(array $row): string
 function xgpPayActionChoices(array $row, bool $archived=false): array
 {
     if ($archived) return ['restore'=>'恢复'];
+    if (($row['route']??'')==='opcpay') {
+        return in_array($row['status'],['paid','expired','review'],true)?['archive'=>'删除订单']:[];
+    }
     if ($row['status']==='pending') return ['cancel'=>'取消订单'];
     $actions = $row['status']==='review' ? ['cancel'=>'取消订单'] : [];
     if (in_array($row['status'],['expired','cancelled','review'],true) && !$row['sandbox'] && !$row['live_test']
@@ -170,6 +173,7 @@ function xgpPayAdminAction($db, string $number, string $action, string $stamp, s
         xgpPaySql($db,"INSERT INTO $journal(order_no,revision,action_name,action_at,actor,reason,paid_cents,log_hash,trade_hash)
             VALUES (?,?,?,?,?,?,?,?,?)",[$number,$revision,$action,$now,$actor,$memo,$amount,$logHash,$tradeHash]);
         $pdo->commit();
+        xgpMailAfterCommit($db);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         throw $e;

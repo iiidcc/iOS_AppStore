@@ -7,6 +7,7 @@ require_once __DIR__ . '/xgp-origin.php';
 require_once __DIR__ . '/xgp-alipay.php';
 require_once __DIR__ . '/xgp-orders.php';
 require_once __DIR__ . '/xgp-pay-worker.php';
+require_once __DIR__ . '/xgp-opcpay.php';
 
 function xgpPayNotifyUrl(): string
 {
@@ -442,6 +443,7 @@ function xgpPayRefresh($db, string $number): array
 {
     $order = xgpPayOrder($db, $number);
     if (!$order) throw new InvalidArgumentException('订单不存在。');
+    if ($order['route']==='opcpay') return xgpOpcRefresh($db,$number);
     if ($order['status']!=='pending') return $order;
     if ($order['route']!=='alipay') {
         xgpPayMonitor($db,$order);
