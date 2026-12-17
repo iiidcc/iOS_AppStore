@@ -18,10 +18,10 @@ function udidExpiryValid(string $nonce): bool {
     return $until > time() && $until <= time() + XGP_UDID_TTL;
 }
 
-function udidChallenge(string $prefix, string $origin, bool $kami = false): string {
+function udidChallenge(string $prefix, string $origin, bool $kami = false, bool $buy = false): string {
     // Settings posts without Safari cookies. Bind the return page to the challenge,
     // not a URL parameter. Existing home page profiles retain their original MAC.
-    $purpose = $kami ? 'udid-request-kami-v1' : 'udid-request-v1';
+    $purpose = $buy ? 'udid-request-buy-v1' : ($kami ? 'udid-request-kami-v1' : 'udid-request-v1');
     $mac = hash_hmac('sha256', $purpose . "\n" . $origin . "\n" . $prefix, API_SECRET);
     return $prefix . substr($mac, 0, 32);
 }
@@ -105,7 +105,8 @@ try {
         $rows = $db->fetchAll('SELECT name, value FROM ' . $db->getTable('config') .
             ' WHERE name IN (?, ?, ?, ?)', $names);
         $kami = ($_POST['from'] ?? '') === 'kami';
-        $nonce = udidChallenge(sprintf('%08x', time() + XGP_UDID_TTL) . bin2hex(random_bytes(12)), $origin, $kami);
+        $buy = ($_POST['from'] ?? '') === 'buy';
+        $nonce = udidChallenge(sprintf('%08x', time() + XGP_UDID_TTL) . bin2hex(random_bytes(12)), $origin, $kami, $buy);
         require_once __DIR__ . '/includes/xgp-udid-sign.php';
         try {
             $profile = xgpUdidDownload($origin, $nonce, array_column($rows, 'value', 'name'));
@@ -141,7 +142,8 @@ try {
         }
         $prefix = substr($nonce, 0, 32);
         $kami = hash_equals(udidChallenge($prefix, $origin, true), $nonce);
-        if (!$kami && !hash_equals(udidChallenge($prefix, $origin), $nonce)) {
+        $buy = hash_equals(udidChallenge($prefix, $origin, false, true), $nonce);
+        if (!$kami && !$buy && !hash_equals(udidChallenge($prefix, $origin), $nonce)) {
             udidStop(400, '描述文件无效或已过期，请回到 Safari 重新获取。');
         }
         // The fragment is not sent in HTTP requests. No raw UDID, session ID
@@ -151,7 +153,7 @@ try {
             OPENSSL_RAW_DATA, $iv, $tag);
         if ($cipher === false) udidStop(503, '无法完成回填，请重新获取。');
         $result = rtrim(strtr(base64_encode($iv . $tag . $cipher), '+/', '-_'), '=');
-        $returnPage = $kami ? '/kami.php' : '/index.php';
+        $returnPage = $buy ? '/buy.php' : ($kami ? '/kami.php' : '/index.php');
         header('Location: ' . $origin . $returnPage . '#xgp-udid=' . $result, true, 301);
         exit;
     }

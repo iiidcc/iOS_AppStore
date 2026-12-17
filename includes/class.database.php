@@ -17,6 +17,12 @@ class Database {
         }
         return self::$instance;
     }
+
+    /** A long-running CLI consumer must be able to discard a lost MySQL connection. */
+    public static function disconnectWorker(): void {
+        if (PHP_SAPI !== 'cli') throw new LogicException('仅限后台任务。');
+        self::$instance = null;
+    }
     
     /**
      * 构造函数 - 建立数据库连接

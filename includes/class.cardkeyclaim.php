@@ -1,4 +1,5 @@
 <?php
+// Modified from XooUooX/iOS_AppStore (Ning.Si): exclude purchased cards from claim batches.
 /**
  * 卡密领取管理类
  */
@@ -126,30 +127,63 @@ class CardKeyClaim {
         ];
     }
     
+    // The picker and the write path must observe the same inventory. An unused
+    // card sold through checkout belongs to its purchaser, not a claim batch.
+    public function availableBatchCards(?array $keys = null): array {
+        $cards = $this->db->getTable('card_keys');
+        $items = $this->db->getTable('card_key_batch_items');
+        $orders = $this->db->getTable('xgp_pay_orders');
+        $params = [];
+        $filter = '';
+        if ($keys !== null) {
+            foreach ($keys as $key) {
+                if (is_string($key) && $key !== '' && strlen($key) <= 128) $params[] = $key;
+            }
+            if (!$params) return [];
+            if (count($params) > 1000) throw new InvalidArgumentException('单次最多选择 1000 张卡密。');
+            $filter = ' AND c.card_key IN (' . implode(',', array_fill(0, count($params), '?')) . ')';
+        }
+        $where = "WHERE c.status=0 AND NOT EXISTS (SELECT 1 FROM $items b WHERE b.card_key=c.card_key)" . $filter;
+        try {
+            // Put unassociated cards first so sold cards cannot displace them
+            // from the picker. Check hashes too: old numeric ids can be reused.
+            $rows = $this->db->fetchAll("SELECT c.*,o.card_hash AS sold_hash FROM $cards c
+                LEFT JOIN $orders o ON o.card_id=c.id $where
+                ORDER BY (o.card_id IS NULL) DESC,c.create_time DESC,c.id DESC LIMIT 1000", $params);
+        } catch (Exception $e) {
+            // Legacy installations need no payment tables or new permissions.
+            $rows = $this->db->fetchAll("SELECT c.* FROM $cards c $where ORDER BY c.create_time DESC,c.id DESC LIMIT 1000", $params);
+        }
+        $eligible = [];
+        foreach ($rows as $row) {
+            if (isset($row['sold_hash']) && hash_equals($row['sold_hash'], hash('sha256', $row['card_key']))) continue;
+            // Also recognize the exact issuance marker if the optional table
+            // is unavailable; don't filter unrelated historical remarks.
+            if (preg_match('/\A支付宝订单 [0-9A-F]{32}\z/u', (string)($row['remark'] ?? ''))
+                && preg_match('/\AIOS[0-9A-F]{28}\z/', $row['card_key'])) continue;
+            unset($row['sold_hash']);
+            $eligible[] = $row;
+        }
+        return $eligible;
+    }
+
     /**
      * 添加卡密到批次
      */
     public function addCardsToBatch($batchId, $cardKeys) {
+        if (!is_array($cardKeys)) return ['success'=>false, 'message'=>'请选择要添加的卡密'];
         $this->db->beginTransaction();
         
         try {
             $added = 0;
-            foreach ($cardKeys as $cardKey) {
-                // 检查卡密是否已在该批次中
-                $exists = $this->db->fetch(
-                    "SELECT id FROM " . $this->db->getTable('card_key_batch_items') . " WHERE batch_id = ? AND card_key = ?",
-                    [$batchId, $cardKey]
-                );
-                
-                if (!$exists) {
-                    $this->db->insert('card_key_batch_items', [
-                        'batch_id' => $batchId,
-                        'card_key' => $cardKey,
-                        'status' => self::STATUS_UNUSED,
-                        'create_time' => date('Y-m-d H:i:s')
-                    ]);
-                    $added++;
-                }
+            foreach ($this->availableBatchCards($cardKeys) as $card) {
+                $this->db->insert('card_key_batch_items', [
+                    'batch_id' => $batchId,
+                    'card_key' => $card['card_key'],
+                    'status' => self::STATUS_UNUSED,
+                    'create_time' => date('Y-m-d H:i:s')
+                ]);
+                $added++;
             }
             
             // 更新批次数量

@@ -19,7 +19,12 @@ function xgpBrandIconUrl($value): string {
 }
 
 // The homepage and catalog both use the saved source purchase link. Empty or invalid links stay hidden.
-function xgpPurchaseUrl($value): string {
+function xgpPurchaseUrl($value, $route = 'external'): string {
+    if ($route === 'private') return '';
+    if ($route === 'alipay' && defined('SYSTEM_URL')) {
+        $authority = xgpSiteAuthority(SYSTEM_URL);
+        if ($authority !== '') return 'https://' . $authority . '/buy.php';
+    }
     $url = is_string($value) ? trim($value) : '';
     if ($url === '' || preg_match('/[\x00-\x20\x7f\\\\]/', $url)) return '';
     if (filter_var($url, FILTER_VALIDATE_URL) === false) return '';

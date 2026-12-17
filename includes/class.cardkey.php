@@ -1,4 +1,5 @@
 <?php
+// Modified from XooUooX/iOS_AppStore (Ning.Si): label checkout cards with a custom term.
 /**
  * 卡密管理类
  */
@@ -10,6 +11,7 @@ class CardKey {
     const TYPE_SEASON = 2; // 季卡
     const TYPE_YEAR = 3;   // 年卡
     const TYPE_FOREVER = 4; // 永久
+    const TYPE_CUSTOM = 5;  // 在线购卡的自定义天数
     
     // 卡密状态
     const STATUS_UNUSED = 0;   // 未使用
@@ -308,7 +310,8 @@ class CardKey {
             self::TYPE_MONTH => '月卡',
             self::TYPE_SEASON => '季卡',
             self::TYPE_YEAR => '年卡',
-            self::TYPE_FOREVER => '永久'
+            self::TYPE_FOREVER => '永久',
+            self::TYPE_CUSTOM => '自定义'
         ];
         return $types[$type] ?? '未知';
     }

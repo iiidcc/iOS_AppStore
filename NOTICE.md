@@ -6,3 +6,35 @@
 - 仓库根目录已包含部署所需的站点基础类和静态资源。部分界面资源来自上游，版权归各自权利人所有。保留 CSS/JS 中随附的版权/许可注释；Font Awesome Free 的图标、字体、代码分别见其 CSS 头注释与[组件许可](https://fontawesome.com/license/free)，请勿将它们与项目自有代码笼统标为同一许可证。
 - 软件源是运营者自行添加的数据服务，不是网站代码的上游。仓库不收录第三方源的应用清单、IPA、用户上传或线上数据快照。
 - 本项目新增代码由 [iiidcc](https://github.com/iiidcc) 按 [Apache License 2.0](LICENSE) 发布。第三方组件及素材沿用各自的许可和署名。
+
+## jsQR
+
+`admin/assets/js/jsqr.js` 使用 [jsQR 1.4.0](https://github.com/cozmo/jsQR)（Cosmo Wolfe 及贡献者，Apache-2.0），用于在浏览器中识别收款码。原始许可随脚本保留。
+
+## QR Code Generator for JavaScript
+
+`assets/js/qrcode.js` 来自 npm [qrcode-generator 1.4.4](https://www.npmjs.com/package/qrcode-generator/v/1.4.4)，用于在浏览器本地生成支付二维码。
+
+```text
+MIT License
+
+Copyright (c) 2009 Kazuhiko Arase
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
