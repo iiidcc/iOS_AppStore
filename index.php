@@ -24,9 +24,24 @@ $result = null;
 $error = '';
 $deviceId = '';
 $prefillKey = '';
+$activation = null;
 $fromClaim = $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('claim_prefill', $_POST);
 
-if ($fromClaim) {
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['activated'])) {
+    header('Referrer-Policy: no-referrer');
+    $ref = $_GET['activated'];
+    if (is_string($ref) && preg_match('/\A[0-9a-f]{32}\z/', $ref)) {
+        if (session_status() === PHP_SESSION_NONE && isset($_COOKIE[session_name()])) session_start();
+        $saved = $_SESSION['xgp_activation_results'][$ref] ?? null;
+        if (is_array($saved) && ($saved['expires'] ?? 0) > time()) {
+            $activation = $saved;
+        } else {
+            unset($_SESSION['xgp_activation_results'][$ref]);
+            $error = '当前浏览器无法查看这份激活详情，或详情已过期。已激活的设备无需重复激活。';
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+    }
+} elseif ($fromClaim) {
     // A handoff only renders the form. Even a missing/expired reference must
     // never fall through to activation or trust card/device fields in the POST.
     if (session_status() === PHP_SESSION_NONE) session_start();
@@ -56,19 +71,32 @@ if ($fromClaim) {
         $result = $cardKeyObj->activate($cardKey, $deviceId);
         
         if ($result['success']) {
-            // Redirect only after a real activation. Never forward the card or UDID.
+            // Refreshing the result must not submit the activation again.
+            // Each tab gets its own short-lived, session-bound receipt.
+            $type = (int)($cardKeyObj->get($cardKey)['card_type'] ?? 0);
+            $activation = [
+                'type' => CardKey::getTypeName($type),
+                'duration' => $type === 4 ? '永久有效' : (int)$result['data']['expire_days'].' 天',
+                'until' => $type === 4 ? '永久有效' : $result['data']['expire_time'],
+                'device' => $result['data']['device_id'],
+                'expires' => time() + 300,
+            ];
+            header('Referrer-Policy: no-referrer');
             if (session_status() === PHP_SESSION_NONE) session_start();
             if (session_status() === PHP_SESSION_ACTIVE) {
-                $_SESSION['xgp_activation_notice'] = [
-                    'expires' => time() + 90,
-                    'until' => $result['data']['expire_time'],
-                ];
-                session_write_close();
+                $ref = bin2hex(random_bytes(16));
+                $results = array_filter($_SESSION['xgp_activation_results'] ?? [],
+                    static fn($row) => ($row['expires'] ?? 0) > time());
+                $results[$ref] = $activation;
+                $_SESSION['xgp_activation_results'] = array_slice($results, -5, null, true);
+                if (session_write_close()) {
+                    header('Location: /index.php?activated='.$ref, true, 303);
+                    exit;
+                }
             }
-            header('Location: /app.php', true, 303);
-            exit;
+        } else {
+            $error = $result['message'];
         }
-        $error = $result['message'];
     }
 }
 
@@ -106,7 +134,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <?php if ($udidEnabled): ?>
+    <?php if ($udidEnabled && !$activation): ?>
     <script src="assets/js/udid.js?v=20261214-1" defer></script>
     <?php endif; ?>
     <title><?php echo htmlspecialchars($siteTitle); ?></title>
@@ -1075,9 +1103,77 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     .xgp-home .xgp-latest-nav a { font-size: 13px; }
     .xgp-home .xgp-latest-nav .fa { display: none; }
 }
+<?php if ($activation): ?>
+.xgp-home { overflow: hidden; }
+.xgp-home .activation-layer {
+    position: fixed; inset: 0; z-index: 10000; display: flex; overflow: auto;
+    padding: max(18px,env(safe-area-inset-top)) 16px max(18px,env(safe-area-inset-bottom));
+    background: rgba(12,35,43,.45);
+    -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+}
+.xgp-home #activation-success {
+    display: block; position: relative; inset: auto; margin: auto; flex: none;
+    width: min(100%,424px); max-width: none; max-height: none; border: 0;
+    border-radius: 24px; padding: 30px 24px 24px; color: #19353b; text-align: center;
+    background: linear-gradient(180deg,#ecfaf6 0,#fff 145px);
+    box-shadow: 0 22px 70px rgba(3,30,37,.2);
+}
+#activation-success .activation-tick { display:block; margin: 0 auto 14px; width:64px; height:64px; }
+#activation-success h2 { margin:0; font-size:24px; font-weight:750; line-height:1.35; }
+#activation-success p { margin:6px 0 22px; color:#5e747a; font-size:14px; }
+#activation-success dl {
+    margin:0 0 22px; padding:4px 16px; border-radius:16px; border:1px solid #e0ebe9;
+    background:#f7faf9; text-align:left; font-size:14px;
+}
+#activation-success dl div { display:flex; align-items:baseline; gap:8px; justify-content:space-between; padding:12px 0; }
+#activation-success dl div + div { border-top:1px solid #e1ebe9; }
+#activation-success dt { color:#617479; flex:none; }
+#activation-success dd { margin:0; text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
+#activation-success .activation-until { color:#007769; }
+#activation-success .activation-device { display:block; }
+#activation-success .activation-device dd {
+    text-align:left; font: 13px/1.55 ui-monospace,Menlo,Consolas,monospace; margin-top:4px;
+    overflow-wrap:anywhere; user-select:all;
+}
+#activation-success .activation-go {
+    display:flex; justify-content:center; gap:10px; align-items:center; min-height:50px;
+    background:#07565a; color:white; border-radius:13px; text-decoration:none;
+    font-weight:650; font-size:16px; box-shadow:0 4px 12px #07565a21;
+}
+#activation-success .activation-go:hover { background:#06484b; }
+@media(max-width:370px){
+    .xgp-home #activation-success { padding:22px 16px 16px; }
+    #activation-success dl { padding:2px 12px; font-size:13px; }
+    #activation-success .activation-device dd { font-size:12px; }
+}
+<?php endif; ?>
     </style>
 </head>
 <body class="xgp-home">
+    <?php if ($activation): ?>
+    <?php $escapeReceipt = static fn($value) => htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?>
+    <div class="activation-layer">
+        <dialog id="activation-success" open aria-modal="true" aria-labelledby="activation-label" aria-describedby="activation-info">
+            <svg class="activation-tick" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <circle cx="32" cy="32" r="32" fill="#d5f3e9"/>
+                <circle cx="32" cy="32" r="24" fill="#07846c"/>
+                <path d="m21 32 7.5 7.5L44 24" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <h2 id="activation-label">卡密激活成功</h2>
+            <p id="activation-info">此设备已获得软件源访问权限</p>
+            <dl aria-label="激活详情">
+                <div><dt>卡密类型</dt><dd><?= $escapeReceipt($activation['type']) ?></dd></div>
+                <div><dt>有效期</dt><dd><?= $escapeReceipt($activation['duration']) ?></dd></div>
+                <div><dt>到期时间</dt><dd class="activation-until"><?= $escapeReceipt($activation['until']) ?></dd></div>
+                <div class="activation-device"><dt>设备 UDID</dt><dd><?= $escapeReceipt($activation['device']) ?></dd></div>
+            </dl>
+            <a class="activation-go" href="/app.php" referrerpolicy="no-referrer">确认并进入应用中心
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+        </dialog>
+    </div>
+    <div inert aria-hidden="true">
+    <?php endif; ?>
     <header class="el-header">
         <div class="el-header__content">
             <a href="/" class="el-header__logo">
@@ -1098,7 +1194,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 
     <main class="el-container" id="main-content">
 
-        <?php if (!$fromClaim && $announcementEnabled && !empty($announcement)): ?>
+        <?php if (!$activation && !$fromClaim && $announcementEnabled && !empty($announcement)): ?>
         <div id="announcementModal" class="el-dialog" onclick="if(event.target===this)closeAnnouncement()">
             <div class="el-dialog__body">
                 <div class="el-dialog__header">
@@ -1262,6 +1358,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
         </div>
         <?php endif; ?>
     </footer>
+    <?php if ($activation): ?></div><?php endif; ?>
     <script>console.log("\n %c Ning.Si软件源管理系统 %c by Ning.Si | https://github.com/XooUooX/iOS_AppStore ", "color:#fff;background:#409EFF;padding:5px 0;", "color:#eee;background:#444;padding:5px 10px;");</script>
 </body>
 </html>

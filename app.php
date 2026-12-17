@@ -11,18 +11,6 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/class.database.php';
 
 $db = Database::getInstance();
-// A one-time receipt for this browser, not proof of authorization. Do not let
-// catalog pagination or filter requests consume it during the redirect.
-$activationUntil = '';
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && !$_GET) {
-    if (session_status() === PHP_SESSION_NONE && isset($_COOKIE[session_name()])) session_start();
-    $notice = $_SESSION['xgp_activation_notice'] ?? null;
-    unset($_SESSION['xgp_activation_notice']);
-    if (($notice['expires'] ?? 0) > time() && is_string($notice['until'] ?? null)) {
-        $activationUntil = $notice['until'];
-    }
-}
-
 // Read the latest saved announcement and purchase address on every page load.
 header('Cache-Control: private, no-store, max-age=0');
 
@@ -1719,15 +1707,6 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
     overflow-wrap: anywhere;
 }
 
-.xgp-front.xgp-app .xgp-activation-notice {
-    border-color: #cde9db;
-    background: #edf8f2;
-    color: #126545;
-}
-
-.xgp-front.xgp-app .xgp-activation-notice > i { color: inherit; }
-.xgp-front.xgp-app .xgp-activation-notice strong { margin-right: 10px; }
-
 .xgp-front.xgp-app #xgp-catalog-region {
     min-width: 0;
     scroll-margin-top: 24px;
@@ -2548,12 +2527,6 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
     </header>
 
     <main class="el-container" id="main-content">
-        <?php if ($activationUntil !== ''): ?>
-        <aside class="xgp-catalog-notice xgp-activation-notice" role="status">
-            <i class="fa fa-check-circle" aria-hidden="true"></i>
-            <span><strong>卡密激活成功</strong> 授权有效至 <?= htmlspecialchars($activationUntil, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></span>
-        </aside>
-        <?php endif; ?>
         <!-- 快捷操作按钮 -->
         <section class="quick-actions">
             <div class="actions-grid">
