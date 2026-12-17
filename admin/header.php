@@ -9,6 +9,7 @@ function renderHeader($title, $activeMenu = '') {
         ['section' => '卡密相关'],
         ['id' => 'card_keys', 'url' => 'card_keys.php', 'icon' => 'credit-card', 'title' => '卡密管理'],
         ['id' => 'card_claim', 'url' => 'card_claim.php', 'icon' => 'gift', 'title' => '卡密领取'],
+        ['id' => 'payments', 'url' => 'payments.php', 'icon' => 'credit-card', 'title' => '支付管理'],
         ['section' => '设备管理'],
         ['id' => 'devices', 'url' => 'devices.php', 'icon' => 'smartphone', 'title' => '设备管理'],
         ['id' => 'black_list', 'url' => 'black_list.php', 'icon' => 'ban', 'title' => '设备黑名单'],

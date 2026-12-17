@@ -1,4 +1,5 @@
 <?php
+// Modified from XooUooX/iOS_AppStore (Ning.Si): show only cards eligible for free claims.
 /**
  * 后台管理 - 卡密领取管理
  * 
@@ -27,7 +28,6 @@ require_once __DIR__ . '/common.php';
 
 checkAdminLogin();
 
-$cardKey = new CardKey();
 $cardKeyClaim = new CardKeyClaim();
 
 // 创建批次
@@ -100,7 +100,9 @@ if (isset($_POST['action']) && $_POST['action'] === 'add_cards') {
     
     if (!empty($cardKeys)) {
         $result = $cardKeyClaim->addCardsToBatch($batchId, $cardKeys);
-        if ($result['success']) {
+        if ($result['success'] && !$result['added']) {
+            redirectAfterPost('card_claim.php', '所选卡密已售出、已分配或不可用，请重新选择。', 'warning');
+        } elseif ($result['success']) {
             logOperation('添加卡密到批次', "批次ID: {$batchId}, 数量: {$result['added']}");
             redirectAfterPost('card_claim.php', "成功添加 {$result['added']} 张卡密", 'success');
         } else {
@@ -211,28 +213,8 @@ if (isset($_GET['view_batch'])) {
     $itemPages = ceil($itemTotal / 20);
 }
 
-// 获取可用的未使用卡密列表（用于添加到批次）
-$availableCards = [];
-if (isset($_GET['view_batch'])) {
-    // 获取所有未使用的卡密
-    $allCards = $cardKey->getList(1, 1000, 0)['list']; // 未使用的卡密
-    
-    // 过滤掉已在该批次中的卡密
-    $existingCards = $cardKeyClaim->getBatchItems(intval($_GET['view_batch']), 1, 10000);
-    $existingKeys = array_column($existingCards, 'card_key');
-    
-    // 过滤掉已被添加到其他批次的卡密
-    $allBatchItems = $db->fetchAll("SELECT DISTINCT card_key FROM " . $db->getTable('card_key_batch_items'));
-    $usedInBatchKeys = array_column($allBatchItems, 'card_key');
-    
-    foreach ($allCards as $card) {
-        // 条件1：不在当前批次中
-        // 条件2：未被添加到任何其他批次
-        if (!in_array($card['card_key'], $existingKeys) && !in_array($card['card_key'], $usedInBatchKeys)) {
-            $availableCards[] = $card;
-        }
-    }
-}
+// Keep already sold cards out of the giveaway picker, even before activation.
+$availableCards = $viewBatch ? $cardKeyClaim->availableBatchCards() : [];
 
 renderHeader('卡密领取管理', 'card_claim');
 ?>

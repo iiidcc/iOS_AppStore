@@ -58,6 +58,8 @@ require_once __DIR__ . '/includes/xgp-origin.php';
 $siteTitle = xgpBrandSetting($siteConfig, ['site_title', 'frontend_title', 'name'], '软件源');
 $siteConfig['sourceURL'] = xgpFeedEndpoint($siteConfig, 'sourceURL');
 $siteConfig['unlockURL'] = xgpFeedEndpoint($siteConfig, 'unlockURL');
+if (($siteConfig['xgp_pay_route'] ?? '') === 'alipay') $siteConfig['payURL'] = xgpPurchaseUrl('', 'alipay');
+if (($siteConfig['xgp_pay_route'] ?? '') === 'private') $siteConfig['payURL'] = '';
 
 // 设置默认值
 $defaults = [

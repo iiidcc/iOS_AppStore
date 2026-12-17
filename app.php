@@ -16,7 +16,7 @@ header('Cache-Control: private, no-store, max-age=0');
 
 // 获取网站设置
 $siteSettings = [];
-$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'sourceicon', 'name', 'message', 'payURL', 'timezone', 'sourceURL', 'sourceURL_mode'];
+$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'sourceicon', 'name', 'message', 'payURL', 'xgp_pay_route', 'timezone', 'sourceURL', 'sourceURL_mode'];
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
 $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
 foreach ($rows as $row) {
@@ -80,7 +80,7 @@ function xgpCatalogSourceNotice($template, $settings, $database, $totalApps) {
     return strtr($template, $values);
 }
 
-$purchaseUrl = xgpPurchaseUrl($siteSettings['payURL'] ?? '');
+$purchaseUrl = xgpPurchaseUrl($siteSettings['payURL'] ?? '', $siteSettings['xgp_pay_route'] ?? 'external');
 $sourceNotice = xgpCatalogSourceNotice($siteSettings['message'] ?? '', $siteSettings, $db, $totalApps);
 
 

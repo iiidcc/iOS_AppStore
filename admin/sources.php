@@ -279,7 +279,7 @@ renderHeader('软件源配置', 'sources');
                     <div class="form-group">
                         <label>解锁发卡地址</label>
                         <input type="text" name="payURL" class="form-control" placeholder="https://example.com/shop/" value="<?php echo htmlspecialchars($currentConfig['payURL']); ?>">
-                        <div class="form-tip">用户购买卡密的发卡地址</div>
+                        <div class="form-tip">外部发卡平台地址。<a href="payments.php">支付管理</a> 可切换到本站支付宝，原地址会保留。</div>
                     </div>
                     <?php renderFeedAddress('unlockURL', '解锁接口地址', $currentConfig); ?>
                 </div>

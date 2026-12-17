@@ -221,6 +221,8 @@ try {
             require_once __DIR__ . '/includes/xgp-origin.php';
             $siteConfig['sourceURL'] = xgpFeedEndpoint($siteConfig, 'sourceURL');
             $siteConfig['unlockURL'] = xgpFeedEndpoint($siteConfig, 'unlockURL');
+            if (($siteConfig['xgp_pay_route'] ?? '') === 'alipay') $siteConfig['payURL'] = xgpPurchaseUrl('', 'alipay');
+            if (($siteConfig['xgp_pay_route'] ?? '') === 'private') $siteConfig['payURL'] = '';
             // 先选用站点已配置的名称；仅在这些值都为空时使用通用名称。
             $defaults = [
                 'name' => xgpBrandSetting($siteConfig, ['name', 'site_title', 'frontend_title'], '软件源'),

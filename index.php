@@ -67,7 +67,7 @@ if ($fromClaim) {
 // 获取网站设置
 $db = Database::getInstance();
 $siteSettings = [];
-$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'announcement', 'announcement_enabled', 'show_shortcut_after_activate', 'sourceicon', 'name', 'payURL', 'udid_enabled', 'sourceURL', 'sourceURL_mode'];
+$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'announcement', 'announcement_enabled', 'show_shortcut_after_activate', 'sourceicon', 'name', 'payURL', 'xgp_pay_route', 'udid_enabled', 'sourceURL', 'sourceURL_mode'];
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
 $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
 foreach ($rows as $row) {
@@ -75,7 +75,7 @@ foreach ($rows as $row) {
 }
 require_once __DIR__ . '/includes/xgp-brand.php';
 require_once __DIR__ . '/includes/xgp-origin.php';
-$purchaseUrl = xgpPurchaseUrl($siteSettings['payURL'] ?? '');
+$purchaseUrl = xgpPurchaseUrl($siteSettings['payURL'] ?? '', $siteSettings['xgp_pay_route'] ?? 'external');
 $xgpBrandIcon = xgpBrandIconUrl($siteSettings['sourceicon'] ?? '');
 $siteTitle = xgpBrandSetting($siteSettings, ['site_title', 'frontend_title', 'name'], '软件源');
 $frontendTitle = xgpBrandSetting($siteSettings, ['frontend_title', 'site_title', 'name'], '软件源');

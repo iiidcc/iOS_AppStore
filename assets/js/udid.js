@@ -105,7 +105,7 @@
             input.value = data.udid;
             input.scrollLeft = 0;
             remember.checked = data.remember === true;
-            message('已获取设备 UDID。' + (isClaim ? restoreClaim(data.kami) : '请核对后再激活。'));
+            message('已获取设备 UDID。' + (isClaim ? restoreClaim(data.kami) : form.elements.namedItem('from')?.value === 'buy' ? '付款后可在首页回填。' : '请核对后再激活。'));
             if (remember.checked) persist(data.udid);
         } catch {
             if (active === revision) message('未能回填。请使用原来的 Safari 重新获取，或手动填写。', true);
