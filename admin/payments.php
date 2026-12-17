@@ -12,7 +12,7 @@ require_once __DIR__ . '/../includes/xgp-order-actions.php';
 
 $db = Database::getInstance();
 $tabs = ['settings'=>'支付设置', 'products'=>'套餐管理', 'orders'=>'订单管理', 'stats'=>'营收统计'];
-$statuses = [''=>'全部状态', 'pending'=>'待支付', 'review'=>'待核对', 'paid'=>'已支付', 'expired'=>'已超时','cancelled'=>'已取消'];
+$statuses = [''=>'全部状态', 'pending'=>'待支付', 'review'=>'待核对', 'paid'=>'已支付', 'failed'=>'创建失败', 'expired'=>'已超时','cancelled'=>'已取消'];
 $routes = ['external'=>'外部发卡平台', 'alipay'=>'支付宝当面付', 'balance'=>'余额模式', 'bill'=>'账单模式', 'hybrid'=>'余额 + 账单'];
 $assisted = ['balance', 'bill', 'hybrid'];
 $collections = ['personal'=>'个人转账','scan'=>'扫码转账','fixed'=>'收款码支付'];
@@ -420,6 +420,7 @@ if ($tab === 'settings') {
 .xpay .xp-paid{color:#047257;background:#e8f7f0}
 .xpay .xp-review{color:#7041a8;background:#f2edff}
 .xpay .xp-expired{color:#475569;background:#f1f5f9}
+.xpay .xp-failed{color:#9a3412;background:#fff1e7}
 .xpay .xp-form-label{display:block;font-weight:600;margin-bottom:6px}
 .xpay .form-control{display:block;width:100%;border-radius:8px;min-height:42px;font-weight:400;font-family:inherit;padding:9px 12px;border:1px solid var(--gray-300)}
 .xpay .form-control:focus{border-color:#367aeb}
@@ -1241,6 +1242,8 @@ if ($tab === 'settings') {
             <tbody>
             <?php foreach ($list['items'] as $row):
                 $method = $row['route'] ?? 'alipay';
+                $methodLabel = $method === 'opcpay' ? '一人付' : ($routes[$method] ?? '其他');
+                $displayStatus = !empty($row['entry_failed']) ? 'failed' : $row['status'];
                 $transfer = in_array($method, $assisted, true);
                 // Use this order's frozen rule, never the current checkout settings.
                 $orderRule = match (substr((string)($row['marker'] ?? ''),0,2)) {
@@ -1256,7 +1259,7 @@ if ($tab === 'settings') {
                     <td data-label="订单号">
                         <code><?= $h($row['number']) ?></code>
                         <?php if (isset($row['payment_id'])): ?><small>转账备注 · 订单 ID <code><?= $h($row['payment_id']) ?></code></small><?php endif; ?>
-                        <small><?= $transfer ? '免挂支付 · ' : '' ?><?= $method==='opcpay'?'一人付':$h($routes[$method] ?? '其他') ?></small>
+                        <small><?= $transfer ? '免挂支付 · ' : '' ?><?= $h($methodLabel) ?></small>
                         <?php if (!$transfer && $row['trade_no']): ?><small>交易号 <code><?= $h($row['trade_no']) ?></code></small><?php endif; ?>
                         <?php if ($method==='balance'): ?>
                             <small>按金额区分 · 免填备注</small>
@@ -1277,10 +1280,10 @@ if ($tab === 'settings') {
                     <td data-label="下单时间">
                         <?= date('Y-m-d H:i', (int)$row['created_at']) ?>
                         <?php if ($row['paid_at']): ?><small>确认 <?= date('m-d H:i', (int)$row['paid_at']) ?></small>
-                        <?php elseif (!empty($row['expires_at'])): ?><small>截止 <?= date('m-d H:i:s', (int)$row['expires_at']) ?></small><?php endif; ?>
+                        <?php elseif ($displayStatus!=='failed' && !empty($row['expires_at'])): ?><small>截止 <?= date('m-d H:i:s', (int)$row['expires_at']) ?></small><?php endif; ?>
                     </td>
                     <td data-label="支付状态">
-                        <span class="xp-tag xp-<?= $h($row['status']) ?>"><?= $h($statuses[$row['status']]) ?></span>
+                        <span class="xp-tag xp-<?= $h($displayStatus) ?>"><?= $h($statuses[$displayStatus]) ?></span>
                         <?php if (!empty($row['sandbox'])): ?><span class="xp-tag xp-blue">沙箱</span><?php endif; ?>
                         <?php if (!empty($row['live_test'])): ?><span class="xp-tag xp-blue">实付测试 · 不发卡</span><?php endif; ?>
                         <?php if (($transfer || $method==='opcpay') && !empty($row['evidence'])): ?>
@@ -1293,6 +1296,8 @@ if ($tab === 'settings') {
                     <td data-label="操作 / 发卡">
                         <?php if ($archived): ?>
                             <small>已移入回收站</small>
+                        <?php elseif ($method==='opcpay' && $row['status']==='cancelled' && (int)$row['expires_at']+180>time()): ?>
+                            <small>核对延迟到账中</small>
                         <?php elseif (in_array($row['status'],['expired','cancelled'],true)): ?>
                             <small>已停止查询</small>
                         <?php elseif ($row['status'] !== 'paid'): ?>
@@ -1336,7 +1341,7 @@ if ($tab === 'settings') {
                         <?php endif; ?>
                         <?php if ($operations): ?>
                         <div class="xp-operate" data-number="<?= $h($row['number']) ?>" data-stamp="<?= xgpPayActionStamp($row) ?>"
-                             data-transfer="<?= $transfer?1:0 ?>" data-description="<?= $h($row['name'].' · ¥'.$due.' · '.$routes[$method]) ?>">
+                             data-transfer="<?= $transfer?1:0 ?>" data-description="<?= $h($row['name'].' · ¥'.$due.' · '.$methodLabel) ?>">
                             <?php foreach ($operations as $key=>$label): ?>
                             <button type="button" class="xp-op" data-op="<?= $key ?>"><?= $h($label) ?></button>
                             <?php endforeach; ?>

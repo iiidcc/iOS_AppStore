@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 // Server-owned identity and purchase numbers. No mailbox address is sent to the provider.
+final class XgpOpcActiveDuration extends InvalidArgumentException {}
+
 function xgpOpcRow($db,string $number):array {
     $r=xgpPaySql($db,'SELECT * FROM '.$db->getTable('xgp_opc_orders').' WHERE order_no=?',[$number])->fetch(PDO::FETCH_ASSOC);
     if (!$r) throw new RuntimeException('一人付订单缺少核对资料。');
@@ -61,7 +63,19 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
     $base=xgpOpcRequest($key,'access',['user_id'=>$uid,'amount'=>1]);
     $baseline=xgpOpcTime($base['valid_until']??null)??0;
     if (!is_bool($base['access_granted']??null)||($base['access_granted']&&!$baseline)
+        || (!empty($base['valid_until']) && !$baseline)
         || (isset($base['user_id'])&&$base['user_id']!==$uid)) throw new InvalidArgumentException('尚未取得有效的原权益信息，未下单。');
+    // A duration buyer is shared by all SKUs of the same product. Check
+    // access before any new local order, but after original-attempt recovery.
+    $decision=$base['decision']??'';
+    if ($decision==='DENY') throw new InvalidArgumentException('一人付当前不允许此用户购买，未创建订单。');
+    if ($decision==='ALLOW' && $base['access_granted'] && $baseline>time()) {
+        $end=gmdate('Y-m-d H:i:s',$baseline+28800);
+        throw new XgpOpcActiveDuration("一人付时长包有效至 {$end}（北京时间）。到期前不能续购或更换套餐，本次未下单。");
+    }
+    if ($decision!=='PURCHASE_REQUIRED' || $base['access_granted'] || $baseline>time()) {
+        throw new InvalidArgumentException('暂未确认一人付可购买状态，请稍后再试。未创建订单。');
+    }
     $pdo=$db->getPdo();
     $terms=$db->getTable('xgp_pay_terms');
     $lease=bin2hex(random_bytes(16));
@@ -73,9 +87,15 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
         if (!$method||!hash_equals($method['policy'],$policy)||!in_array($planId,$method['plan_ids'],true)
             ||xgpOpcConfig($db)!==$cfg) throw new InvalidArgumentException('一人付配置已变化，请刷新后重新选择。');
         $now=time();
-        if (xgpPaySql($db,"SELECT 1 FROM $t WHERE uid=? AND (request_hash=? OR
-            (phase IN ('UNKNOWN','WAITING','PAID') AND deadline>?)) LIMIT 1",[$uid,$req,$now-180])->fetchColumn())
+        $blocking=xgpPaySql($db,"SELECT order_no,deadline FROM $t WHERE uid=? AND (request_hash=? OR
+            (phase IN ('UNKNOWN','WAITING','PAID') AND deadline>?)) ORDER BY deadline DESC LIMIT 1",[$uid,$req,$now-180])->fetch(PDO::FETCH_ASSOC);
+        if ($blocking) {
+            if (!$liveTest && xgpPayOrder($db,$blocking['order_no'])['status']==='cancelled') {
+                $retry=gmdate('H:i:s',(int)$blocking['deadline']+180+28800);
+                throw new InvalidArgumentException("上一笔一人付订单已取消，仍在核对可能延迟的付款。未付款请于 {$retry}（北京时间）后重试。");
+            }
             throw new InvalidArgumentException($liveTest?'该实测请求已提交，请查看原订单。':'此邮箱还有一人付订单待确认，请先在「我的订单」查看原订单。');
+        }
         if ($liveTest) {
             // This is never an enabled local plan, even if its slot number
             // coincides with a local plan id. T + plan_id=0 are both mandatory.
@@ -107,6 +127,38 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
     return xgpPayOrder($db,$number);
 }
 
+// Cancel the local checkout, not the provider transaction. Keep the original
+// identity, deadline and worker schedule so a delayed receipt cannot be lost.
+function xgpOpcCancel($db,string $number,string $token):array {
+    $t=$db->getTable('xgp_opc_orders');
+    $cancel=$db->getTable('xgp_pay_cancel');
+    $pdo=$db->getPdo();
+    $pdo->beginTransaction();
+    try {
+        // Same row as the worker's lease claim. An active query wins; fence
+        // any stale query before clearing the only stored payment links.
+        $now=time();
+        $w=xgpPaySql($db,"UPDATE $t SET links='',lease='',lease_until=0
+            WHERE order_no=? AND phase='WAITING' AND trade_ref IS NULL AND entry_locked=1
+            AND links<>'' AND deadline>? AND lease_until<=?",[$number,$now,$now]);
+        $order=xgpPayOrder($db,$number,$token);
+        if (!$order || $order['route']!=='opcpay') throw new InvalidArgumentException('订单不可用。');
+        if ($order['status']!=='cancelled') {
+            if ($order['status']!=='pending' || !$order['ready'] || $w->rowCount()!==1)
+                throw new InvalidArgumentException('订单正在核对或状态已变化，请先查询付款结果。');
+            xgpPaySql($db,"INSERT INTO $cancel (order_no,cancelled_at) VALUES (?,?)",[$number,time()]);
+            xgpPaySql($db,'UPDATE '.$db->getTable('xgp_pay_terms')." SET ready_at=0,evidence=? WHERE order_no=? AND route='opcpay'",
+                ['本站付款入口已取消，保留原单核对延迟到账。',$number]);
+            $order=xgpPayOrder($db,$number,$token);
+        }
+        $pdo->commit();
+        return $order;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+}
+
 // Fenced writes: a stale worker cannot overwrite a later check or an already issued card.
 function xgpOpcUpdate($db,array $r,string $phase,string $note,array $changes=[],int $delay=15,?string $trade=null):void {
     $number=$r['order_no'];$now=time();
@@ -114,7 +166,7 @@ function xgpOpcUpdate($db,array $r,string $phase,string $note,array $changes=[],
     $t=$db->getTable('xgp_opc_orders');
     $terms=$db->getTable('xgp_pay_terms');
     $confirmed=in_array($phase,['ISSUED','CONFIRMED'],true);
-    $done=$confirmed||in_array($phase,['REVIEW','REFUNDED','FAILED'],true);
+    $done=$confirmed||in_array($phase,['REVIEW','REFUNDED','FAILED','EXPIRED'],true);
     $until=(int)($changes['deadline']??$r['deadline']);
     $set=['phase'=>$phase,'next_at'=>$done?0:$now+$delay,'lease'=>'','lease_until'=>0];
     $set+=array_intersect_key($changes,array_flip(['deadline','entry_locked','links','trade_ref','valid_until']));
@@ -128,11 +180,22 @@ function xgpOpcUpdate($db,array $r,string $phase,string $note,array $changes=[],
         if (!$won->rowCount()) { $pdo->rollBack(); return; }
         $order=xgpPayOrder($db,$number);
         if (!$order||$order['route']!=='opcpay'||$order['channel']!==$r['channel']||
-            $order['paid_at']||$order['review_ref']!==''||$order['status']==='cancelled') throw new RuntimeException('订单状态已更新。');
+            $order['paid_at']||$order['review_ref']!=='') throw new RuntimeException('订单状态已更新。');
+        if ($order['status']==='cancelled') {
+            // Never restore checkout links. Verified payment, refund or review
+            // supersedes a local cancellation in this same transaction.
+            if (!$r['entry_locked'] || $r['links']!=='') throw new RuntimeException('订单状态已更新。');
+            if ($confirmed || in_array($phase,['PAID','REFUNDED','REVIEW'],true)) {
+                xgpPaySql($db,'DELETE FROM '.$db->getTable('xgp_pay_cancel').' WHERE order_no=?',[$number]);
+                $note='本站取消后收到核验结果。'.$note;
+            } else {
+                $note='本站付款入口已取消，保留原单核对延迟到账。';
+            }
+        }
         $review=($confirmed||in_array($phase,['REVIEW','REFUNDED'],true))?hash('sha256','opc:'.$number.':'.$phase):null;
-        $ttl=$phase==='FAILED'?0:max(0,$until-$order['created_at']);
+        $ttl=in_array($phase,['FAILED','EXPIRED'],true)?0:max(0,$until-$order['created_at']);
         xgpPaySql($db,"UPDATE $terms SET ready_at=?,ttl=?,evidence=?,review_ref=? WHERE order_no=? AND route='opcpay'",
-            [$phase==='WAITING'?$now:0,$ttl,$note,$review,$number]);
+            [$phase==='WAITING' && $order['status']!=='cancelled'?$now:0,$ttl,$note,$review,$number]);
         if ($confirmed) {
             $sku=json_decode($r['sku'],true,8,JSON_THROW_ON_ERROR);
             $test=$phase==='CONFIRMED';
@@ -175,8 +238,16 @@ function xgpOpcEntry($db,array $r,array $entry):void {
     if (($v['idempotency_key']??$entry['idempotency_key']??null)!==$r['order_no']) {
         xgpOpcUpdate($db,$r,'UNKNOWN','暂未确认原购买入口，请勿重复下单。');return;
     }
-    if (($v['status']??'')==='FAILED') {
-        xgpOpcUpdate($db,$r,'FAILED','一人付没有创建此购买入口。');return;
+    if (($v['status']??'')==='FAILED'||($entry['status']??'')==='FAILED') {
+        // Only a recognized provider code may be shown. No raw messages, links or request bodies.
+        $note=match ($v['reason_code']??$entry['reason_code']??'') {
+            'NOW_PAY_PRODUCT_NOT_PURCHASABLE'=>'一人付已有不可重购的权益，请到期后再购买或选择其他支付方式。〔NOW_PAY_PRODUCT_NOT_PURCHASABLE〕',
+            default=>'一人付未创建付款入口。请核对套餐与当前权益，或选择其他支付方式。'
+        };
+        xgpOpcUpdate($db,$r,'FAILED',$note);return;
+    }
+    if (($v['status']??'')==='EXPIRED'||($entry['status']??'')==='EXPIRED') {
+        xgpOpcUpdate($db,$r,'EXPIRED','一人付付款入口已过期。');return;
     }
     if (($v['status']??'')!=='READY'||empty($v['charging_option'])) {
         xgpOpcUpdate($db,$r,'UNKNOWN','正在确认已锁定的套餐与金额，暂不展示付款码。',[],30);return;
@@ -191,20 +262,31 @@ function xgpOpcEntry($db,array $r,array $entry):void {
     }
     $expires=xgpOpcTime($v['expire_time']??null);
     $deadline=$expires?min((int)$r['deadline'],$expires):(int)$r['deadline'];
-    $links=xgpMailSeal('opc:'.$r['order_no'],json_encode([$url?:$qr,$qr?:$url],JSON_THROW_ON_ERROR));
+    $links=xgpMailSeal('opc:'.$r['order_no'],json_encode([$url,$qr],JSON_THROW_ON_ERROR));
     xgpOpcUpdate($db,$r,'WAITING','等待一人付确认付款，支付后请勿重复付款。',['entry_locked'=>1,'deadline'=>$deadline,'links'=>$links]);
 }
 
 function xgpOpcResult($db,array $order):array {
     $r=xgpOpcRow($db,$order['number']);
     $order['opc_status']=$r['phase'];
+    if ($r['phase']==='FAILED' && $order['status']==='expired') {
+        $order['status']='failed';
+        $order['evidence']=str_replace('〔NOW_PAY_PRODUCT_NOT_PURCHASABLE〕','',$order['evidence']);
+        if ((int)$r['baseline']>$order['created_at']) {
+            $end=gmdate('Y-m-d H:i:s',(int)$r['baseline']+28800);
+            $order['evidence']="下单时一人付已有时长权益，有效至 {$end}（北京时间）。有效期内不能续购或换套餐。";
+        }
+    }
     if ($order['live_test']) $order['opc_valid_until']=(int)($r['valid_until']??0);
     $order['purchase_url']=$order['qr']=''; $order['ready']=false;
-    if ($order['status']==='pending'&&$r['phase']==='WAITING'&&$r['entry_locked']&&$r['deadline']>time()) {
+    if ($order['status']==='cancelled') $order['evidence']='';
+    if ($order['status']==='pending'&&$r['phase']==='WAITING'&&$r['entry_locked']&&$r['links']!==''&&$r['deadline']>time()) {
         [$url,$qr]=json_decode(xgpMailOpen('opc:'.$order['number'],$r['links']),true,4,JSON_THROW_ON_ERROR);
-        $order['purchase_url']=xgpOpcLink($url);
-        $order['qr']=xgpOpcLink($qr);
-        $order['ready']=$order['purchase_url']!==''&&$order['qr']!=='';
+        // Some old orders stored the QR image address in both slots.
+        $url=xgpOpcLink($url);
+        $order['purchase_url']=xgpOpcImage($url)?'':$url;
+        $order['qr']=xgpOpcLink($qr) ?: (xgpOpcImage($url)?$url:'');
+        $order['ready']=$order['purchase_url']!==''||$order['qr']!=='';
     }
     return $order;
 }

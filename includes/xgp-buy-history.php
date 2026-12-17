@@ -18,16 +18,17 @@ function xgpBuyRemember(array $recent, array $order, string $token): void
     $_SESSION[$key] = array_slice($recent, -XGP_HISTORY_LIMIT, null, true);
 }
 
-/** One local read only. No gateway contact, payment details or card keys. */
+/** Local reads only. No gateway contact, payment details or card keys. */
 function xgpBuySummaries($db, array $recent, bool $admin): array
 {
     if (!$recent) return [];
     $orders = $db->getTable('xgp_pay_orders');
     $terms = $db->getTable('xgp_pay_terms');
     $cancel = $db->getTable('xgp_pay_cancel');
+    $failed = xgpPayEntryFailedSql($db);
     $marks = implode(',',array_fill(0,count($recent),'?'));
     $stmt = xgpPaySql($db, "SELECT o.order_no,o.plan_id,o.card_id,o.name,o.days,o.cents,o.created_at,o.paid_at,o.sandbox,o.token_hash,
-        o.channel,t.route,t.ttl,t.review_ref,x.cancelled_at,'' AS qr,NULL AS card_key,NULL AS trade_no
+        o.channel,t.route,t.ttl,t.review_ref,x.cancelled_at,$failed AS entry_failed,'' AS qr,NULL AS card_key,NULL AS trade_no
         FROM $orders o LEFT JOIN $terms t ON t.order_no=o.order_no
         LEFT JOIN $cancel x ON x.order_no=o.order_no
         WHERE o.order_no IN ($marks) ORDER BY o.created_at DESC,o.order_no DESC", array_keys($recent));
@@ -40,6 +41,7 @@ function xgpBuySummaries($db, array $recent, bool $admin): array
                 ? !$admin || empty($entry['session']) || !empty($entry['mail'])
                 : empty($entry['mail']))) continue;
         $o = xgpPayProjectOrder($row,$now);
+        if ($row['entry_failed']) $o['status']='failed';
         $list[] = ($o['live_test'] ? ['live_test'=>true,'route'=>$o['route']] : []) +
             ['number'=>$o['number'],'status'=>$o['status'],'name'=>$o['name'],
             'amount'=>xgpPayMoney($o['cents']),'created'=>date('m-d H:i',$o['created_at']),'sandbox'=>(bool)$o['sandbox']];

@@ -22,7 +22,6 @@ header('X-Frame-Options: SAMEORIGIN');
 
 $result = null;
 $error = '';
-$success = '';
 $deviceId = '';
 $prefillKey = '';
 $fromClaim = $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('claim_prefill', $_POST);
@@ -57,10 +56,19 @@ if ($fromClaim) {
         $result = $cardKeyObj->activate($cardKey, $deviceId);
         
         if ($result['success']) {
-            $success = "激活成功！到期时间: " . $result['data']['expire_time'];
-        } else {
-            $error = $result['message'];
+            // Redirect only after a real activation. Never forward the card or UDID.
+            if (session_status() === PHP_SESSION_NONE) session_start();
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                $_SESSION['xgp_activation_notice'] = [
+                    'expires' => time() + 90,
+                    'until' => $result['data']['expire_time'],
+                ];
+                session_write_close();
+            }
+            header('Location: /app.php', true, 303);
+            exit;
         }
+        $error = $result['message'];
     }
 }
 
@@ -98,7 +106,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <?php if ($udidEnabled && !$success): ?>
+    <?php if ($udidEnabled): ?>
     <script src="assets/js/udid.js?v=20261214-1" defer></script>
     <?php endif; ?>
     <title><?php echo htmlspecialchars($siteTitle); ?></title>
@@ -629,12 +637,6 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     color: #a12a37;
 }
 
-.xgp-home .el-alert--success {
-    border-color: #cde9db;
-    background: #edf8f2;
-    color: #126545;
-}
-
 .xgp-home .el-alert__icon {
     flex: none;
     margin-top: 4px;
@@ -646,35 +648,6 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     font-size: 14px;
     line-height: 1.7;
     overflow-wrap: anywhere;
-}
-
-.xgp-home .el-descriptions {
-    border-radius: 16px;
-    background: #f8fafb;
-    padding: 4px 20px;
-}
-
-.xgp-home .el-descriptions__item {
-    gap: 16px;
-    padding: 16px 0;
-    border-bottom-color: var(--xgp-line);
-}
-
-.xgp-home .el-descriptions__label {
-    flex: 0 0 100px;
-    width: auto;
-    color: var(--xgp-muted);
-}
-
-.xgp-home .el-descriptions__content {
-    min-width: 0;
-    color: #263747;
-    font-size: 15px;
-    overflow-wrap: anywhere;
-}
-
-.xgp-home .el-descriptions__content.success {
-    color: #14734f;
 }
 
 .xgp-home .el-footer {
@@ -988,19 +961,6 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
         padding: 15px 17px;
     }
 
-    .xgp-home .el-descriptions {
-        padding: 0 16px;
-    }
-
-    .xgp-home .el-descriptions__item {
-        flex-direction: column;
-        gap: 5px;
-    }
-
-    .xgp-home .el-descriptions__label {
-        flex-basis: auto;
-    }
-
     .xgp-home .el-dialog {
         padding: 16px;
     }
@@ -1186,39 +1146,10 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
         <?php if ($error): ?>
         <div class="el-alert el-alert--error">
             <i class="fa fa-exclamation-circle el-alert__icon"></i>
-            <div class="el-alert__content"><?php echo $error; ?></div>
+            <div class="el-alert__content" role="alert"><?= htmlspecialchars($error, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
         </div>
         <?php endif; ?>
 
-        <?php if ($success): ?>
-        <div class="el-alert el-alert--success">
-            <i class="fa fa-check-circle el-alert__icon"></i>
-            <div class="el-alert__content"><?php echo $success; ?></div>
-        </div>
-
-        <div class="el-card">
-            <div class="el-card__header">
-                <div class="xgp-card-heading"><span class="el-card__title">激活信息</span>
-                    <a class="xgp-card-query" href="buy.php#device">查询设备授权 →</a></div>
-            </div>
-            <div class="el-card__body">
-                <div class="el-descriptions">
-                    <div class="el-descriptions__item">
-                        <span class="el-descriptions__label">设备ID</span>
-                        <span class="el-descriptions__content"><?= htmlspecialchars($result['data']['device_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></span>
-                    </div>
-                    <div class="el-descriptions__item">
-                        <span class="el-descriptions__label">有效期</span>
-                        <span class="el-descriptions__content"><?php echo $result['data']['expire_days']; ?>天</span>
-                    </div>
-                    <div class="el-descriptions__item">
-                        <span class="el-descriptions__label">到期时间</span>
-                        <span class="el-descriptions__content success"><?php echo $result['data']['expire_time']; ?></span>
-                    </div>
-                </div>
-            </div>
-        </div>
-        <?php else: ?>
         <div class="el-card" id="activate">
             <div class="el-card__header">
                 <div class="xgp-card-heading"><span class="el-card__title">卡密激活</span>
@@ -1238,7 +1169,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
             </form>
             <?php endif; ?>
             <div class="el-card__body">
-                <form method="POST" action="" aria-label="软件源卡密激活">
+                <form method="POST" action="/index.php" aria-label="软件源卡密激活">
                     <div class="el-form-item">
                         <label for="xgp-card-key" class="el-form-item__label is-required">卡密</label>
                         <div class="el-input">
@@ -1292,7 +1223,6 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
                 </form>
             </div>
         </div>
-        <?php endif; ?>
         <?php if ($latestApps): ?>
         <section class="el-card xgp-latest" aria-labelledby="xgp-latest-title">
             <div class="el-card__body">

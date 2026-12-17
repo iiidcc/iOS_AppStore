@@ -100,6 +100,9 @@ dd{text-align:right;overflow-wrap:anywhere;font-weight:600}
 .ali{flex:none;display:grid;place-items:center;background:#1677ff;color:white;font-size:18px;line-height:1;border-radius:8px;width:31px;height:31px}
 .ali.opc-icon{background:linear-gradient(145deg,#477bff,#224acf);font:700 13px/1 system-ui,sans-serif;letter-spacing:-.04em}
 #open-opcpay{margin:11px 0 3px;background:#2358dd;font-size:15px;height:44px;white-space:normal}
+#opc-original{display:block;width:100%;height:auto;margin:auto;image-rendering:pixelated}
+.opc-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.opc-actions .soft{flex:1;padding:8px;min-width:110px}
 .sub{display:block;font-weight:400;font-size:12px}
 .pay-deadline{color:var(--muted);font-size:13px;margin-bottom:16px}
 .pay-deadline strong{font-weight:400}
@@ -192,6 +195,10 @@ dialog::backdrop{background:#092e3c61;backdrop-filter:blur(4px)}
 #history button:hover span:last-child small{text-decoration:underline}
 #history-back{font-size:14px;margin-top:10px;padding:5px}
 #cancel-order{margin:10px 16px 0 0;padding:5px;color:#9b4111;font-size:14px}
+#payment-actions{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
+#payment-actions #refresh{flex:2 1 145px;min-width:0;width:auto}
+#opc-cancel{flex:1 0 92px;min-height:44px;border:1px solid #e4c9bb;border-radius:10px;background:#fffaf6;color:#92411d;font-size:14px}
+#opc-cancel:hover{background:#fff1e6}
 @media(max-width:900px){
 .layout{grid-template-columns:minmax(0,1fr) 312px;gap:14px}.panel{padding:20px}.tile{padding:15px}.tick{top:16px;right:12px}.price{font-size:28px}.plans{gap:10px}}
 @media(max-width:736px){

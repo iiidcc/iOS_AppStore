@@ -18,7 +18,11 @@
     const isTransfer = order => ['balance','bill','hybrid'].includes(order.route);
     const isOpc = order => order?.route==='opcpay';
     function opcUrl(raw) {
-        if (typeof raw!=='string' || !/^https:\/\//i.test(raw) || /[^\x21-\x7e]|\\/.test(raw)) return '';
+        if (typeof raw!=='string' || raw.length>8100 || /[^\x21-\x7e]|\\/.test(raw)) return '';
+        // Match xgpOpcLink; never decode or rebuild the signed page parameters.
+        if (/^alipays:\/\/platformapi\/startapp\?appId=[0-9]{8,32}(?:&[A-Za-z0-9_-]+=[^&#]*)*$/.test(raw)
+            && !/%(?![a-f0-9]{2})|%(?:00|0a|0d|5c)|&appId=/i.test(raw)) return raw;
+        if (!/^https:\/\//i.test(raw)) return '';
         try {
             const url=new URL(raw);
             if (url.protocol!=='https:' || url.port || url.username || url.password) return '';
@@ -29,12 +33,13 @@
     const opcReady = order => isOpc(order) && order.status==='pending' && order.ready &&
         (!order.opc_status || order.opc_status==='WAITING') && order.remaining>0;
     const opcCode = order => opcReady(order) ? opcUrl(order.qr) || opcUrl(order.purchase_url) : '';
-    const opcPage = order => opcReady(order) ? opcUrl(order.purchase_url) || opcUrl(order.qr) : '';
+    const opcImage = url => /^https:\/\/mobilecodec\.alipay\.com(?::443)?\/show\.htm\?[^#]+$/i.test(url);
+    const opcPage = order => opcReady(order) && !opcImage(order.purchase_url) ? opcUrl(order.purchase_url) : '';
     const needsMarker = order => (order.route==='bill' || order.route==='hybrid') && order.needs_marker!==false;
     const numericOrderId = memo => typeof memo==='string' && /^[1-9][0-9]{7,9}$/.test(memo);
     const canDisplayQr = order => isOpc(order) ? !!opcCode(order) : order.status==='pending' && typeof order.qr==='string' && !!order.qr &&
         (!isTransfer(order) || (order.ready && (!needsMarker(order) || !!order.marker)));
-    const stateLabels = {paid:'已支付',expired:'已超时',pending:'待付款',review:'待核对',cancelled:'已取消'};
+    const stateLabels = {paid:'已支付',expired:'已超时',failed:'创建失败',pending:'待付款',review:'待核对',cancelled:'已取消'};
     const validUdid = s => !s || /^(?:[\da-f]{8}-[\da-f]{16}|[\da-f]{40})$/i.test(s);
     const call = async (action, fields={}) => {
         const response = await fetch(liveTest ? 'buy.php?live_test=1' : 'buy.php', {
@@ -49,6 +54,7 @@
             }
             const err = new Error(body.error || '请求未完成，请稍后重试。');
             err.reprice = liveTest && response.status===409 && body.reprice===true;
+            err.opcActive = !liveTest && response.status===409 && body.opc_active===true;
             throw err;
         }
         return body;
@@ -276,6 +282,12 @@
     });
     function clearQr() {
         $('pay-code').hidden = true;
+        const original=$('opc-original');
+        if (original?.parentNode) {
+            original.onerror=null;
+            original.remove();
+            $('qr').hidden=false;
+        }
         $('open-opcpay').hidden=true;
         $('open-opcpay').removeAttribute('href');
         $('qrbox').hidden=$('save').hidden=false;
@@ -484,12 +496,14 @@
     });
     function paymentNote(order) {
         if (isOpc(order)) {
+            if (order.status==='cancelling' || order.status==='unknown') return '';
+            if (order.status==='cancelled') return '本站订单已取消，请勿使用原付款码。已付款请查询本单，系统仍会核对延迟到账。';
             if (order.live_test && order.status==='paid') {
                 return order.opc_valid_until ? '平台权益到期：'+new Date(order.opc_valid_until*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+'（北京时间）' : '已确认平台权益，不发本站卡密。';
             }
             if (order.status==='paid' && order.card) return '';
             if (order.opc_status==='REFUNDED') return '平台已确认退款。如有疑问，请凭订单编号联系站长。';
-            if (order.opc_status==='FAILED') return '付款入口创建失败。如已扣款，请保留付款记录并联系站长。';
+            if (order.opc_status==='FAILED') return order.notice || '付款入口创建失败。如已扣款，请保留付款记录并联系站长。';
             if (order.status==='review' || order.opc_status==='REVIEW') return '订单信息需要核对，请勿重复付款。请凭订单编号联系站长。';
             if (order.opc_status==='PAID') return '已确认付款，正在核实本次时长包权益。请勿重复付款。';
             if (order.status==='expired') return '付款时间已结束。已付款请查询原订单，不要再次付款。';
@@ -534,20 +548,49 @@
         $('marker-row').hidden=false;
     }
     function renderOpc(order) {
-        const link=opcPage(order);
-        if (!link) return;
+        const link=opcPage(order), code=opcCode(order);
+        if (!code) return;
         $('transfer-info').hidden=true;
         $('instructions').classList.remove('exact-payment');
-        $('instructions').textContent='使用支付宝扫码，或打开官方付款页。请核对套餐与金额。';
-        $('open-opcpay').setAttribute('href',link);
-        $('open-opcpay').hidden=false;
-        try {
-            renderQr(opcCode(order),false);
-        } catch {
-            // Long provider links may exceed QR capacity. The validated,
-            // user-initiated HTTPS link still works without a QR image.
+        const button=$('open-opcpay');
+        if (link) {
+            const native=link.startsWith('alipays://');
+            button.setAttribute('href',link);
+            if (native) button.removeAttribute('target');
+            else button.setAttribute('target','_blank');
+            $('opc-open-label').textContent=native?'打开支付宝付款':'打开官方付款页';
+            button.hidden=false;
+        }
+        function draw(payload) {
+            $('qr').hidden=$('save').hidden=false;
+            if (payload && !opcImage(payload)) {
+                try {
+                    renderQr(payload,false);
+                    $('instructions').textContent='请核对套餐与金额。可用支付宝扫码，或保存二维码后在支付宝相册中识别。';
+                    return;
+                } catch { /* The direct purchase button is independent of QR rendering. */ }
+            }
             $('qrbox').hidden=$('save').hidden=true;
-            $('instructions').textContent='无法显示二维码，请打开官方付款页核对套餐与金额。';
+            $('instructions').textContent=link?'二维码暂不可用，请点击下方按钮付款。':'未能加载官方二维码，请从订单列表重新打开本单。';
+        }
+        if (opcImage(code)) {
+            // purchase_qr_code is an image, not the text to encode in a QR.
+            const original=new Image();
+            original.id='opc-original';
+            original.alt='一人付官方付款二维码';
+            original.referrerPolicy='no-referrer';
+            original.onerror=()=>{
+                if (!checkout.open || current!==order || !original.isConnected || Date.now()>=until) return;
+                original.remove();
+                draw(link);
+            };
+            $('qr').hidden=$('save').hidden=true;
+            $('qrbox').style.width='';
+            $('qrbox').append(original);
+            $('instructions').textContent='请核对套餐与金额。可用支付宝扫码，或长按保存原图后在支付宝相册中识别。';
+            original.src=code;
+        } else {
+            draw(code);
         }
         $('pay-code').hidden=false;
     }
@@ -659,11 +702,12 @@
         $('detail').textContent=(order.live_test ? (routeLabel[order.route] || '实付测试')+(opc?' · '+order.name:'') : order.name)+(transfer && canPay?'':' · ¥'+order.amount)+(order.sandbox?' · 沙箱':'');
         $('pay-now').hidden=!pending || (opc && !canPay);
         $('success').hidden=!paid;
-        $('feedback').textContent=order.notice || '';
+        $('feedback').textContent=opc && order.opc_status==='FAILED' ? '' : order.notice || '';
         $('payment-note').textContent=paymentNote(order);
         $('payment-note').hidden=!$('payment-note').textContent;
-        $('refresh').hidden=paid || order.status==='cancelling';
+        $('refresh').hidden=paid || order.status==='cancelling' || (opc && order.status==='failed');
         if ($('cancel-order')) $('cancel-order').hidden=!(pending && transfer);
+        if ($('opc-cancel')) $('opc-cancel').hidden=!(opcReady(order) && canPay);
         $('refresh').textContent=pending ? '查询付款结果' : '查询订单状态';
         $('copy-card').hidden = $('activate').hidden = !ok;
         if (identity) {
@@ -714,15 +758,20 @@
             if (rev===revision) $('feedback').textContent=explain(err);
         } finally { button.disabled=false; }
     });
-    $('cancel-order')?.addEventListener('click',async()=>{
+    async function cancelOrder() {
         const order=current;
-        if (busy || order?.status!=='pending' || !isTransfer(order)) return;
-        if (!window.confirm('已付款或转账处理中，请勿取消！取消后将停止自动核对，不会撤回转账或退款。确认本人尚未付款并取消本单？')) return;
+        if (busy || order?.status!=='pending') return;
+        const opc=isOpc(order);
+        if (opc ? !opcReady(order) || !canDisplayQr(order) : !isTransfer(order)) return;
+        const prompt=opc
+            ? '确认还未付款，取消这笔一人付订单？\n\n仅关闭本站付款入口，不会撤销平台交易或退款。请勿再用原付款码，核对期结束前不能重复下单。'
+            : '已付款或转账处理中，请勿取消！取消后将停止自动核对，不会撤回转账或退款。确认本人尚未付款并取消本单？';
+        if (!window.confirm(prompt)) return;
         if (Date.now()>=until) { count();return; }
         busy=true;
         // Invalidate any in-flight refresh and stop both timers. Do not show
         // the payment code again unless the server still reports pending.
-        show({...order,status:'cancelling',qr:'',marker:'',notice:''});
+        show({...order,status:'cancelling',qr:'',purchase_url:'',ready:false,marker:'',notice:''});
         const rev=revision;
         const stillOpen=()=>rev===revision && checkout.open && current?.number===order.number;
         try {
@@ -737,7 +786,9 @@
                 if (stillOpen()) show({...current,status:'unknown',notice:'暂时无法确认取消结果，请先查单，不要重复付款。'});
             }
         } finally { busy=false; }
-    });
+    }
+    $('cancel-order')?.addEventListener('click',cancelOrder);
+    $('opc-cancel')?.addEventListener('click',cancelOrder);
     async function lookupOrder(number,restore=false) {
         if (busy) return;
         busy=true;
@@ -794,6 +845,25 @@
             show(result);
         } catch(err) {
             $('error').textContent=explain(err);
+            if (err.opcActive && method===opcMethod) {
+                const actions=document.createElement('div');
+                actions.className='opc-actions';
+                const add=(label,onClick)=>{
+                    const btn=document.createElement('button');
+                    btn.className='soft';
+                    btn.type='button';
+                    btn.textContent=label;
+                    btn.addEventListener('click',onClick);
+                    actions.append(btn);
+                };
+                add('查看我的订单',()=>openHistory());
+                const other=methods.find(input=>input!==opcMethod && supportsPlan(input));
+                if (other) add('选择其他方式',()=>{
+                    other.closest('.pay-option').scrollIntoView({block:'center'});
+                    other.focus({preventScroll:true});
+                });
+                $('error').append(actions);
+            }
             if (liveNote && err.reprice) {
                 draft=null;
                 $('error').textContent+=' 请确认更新后的金额，再点击生成付款码。';
@@ -834,7 +904,8 @@
     }
     $('refresh').addEventListener('click',()=>{
         if (current?.status==='pending' && Date.now()>=until) count();
-        query(current?.status==='pending'?'refresh':'poll',true);
+        const reconcile=current?.status==='pending' || (isOpc(current) && current.status==='cancelled');
+        query(reconcile?'refresh':'poll',true);
     });
     function resume() {
         if (document.hidden) { clearTimeout(timer);stopHistory();if (liveNote) stopPreview();return; }
