@@ -1,0 +1,109 @@
+.admin-main:has(.xmail),.admin-content:has(.xmail){min-width:0}
+.xmail {width:100%;min-width:0;max-width:1160px;font-size:14px;line-height:1.6;color:var(--gray-800);overflow-wrap:anywhere}
+.xmail [hidden]{display:none!important}
+.xmail a:not(.btn){color:#1d58b5;text-decoration:none}
+.xmail a:not(.btn):hover{text-decoration:underline;text-underline-offset:4px}
+.xmail .xm-tabs{display:flex;gap:26px;margin-bottom:20px;border-bottom:1px solid var(--gray-200)}
+.xmail .xm-tabs a{display:flex;align-items:center;justify-content:center;border-bottom:3px solid transparent;padding:5px 3px 13px;font-size:15px;font-weight:600;color:var(--gray-600)}
+.xmail .xm-tabs a:hover,.xmail .xm-tabs a[aria-current]{color:#1d58b5;border-color:#367aeb;text-decoration:none}
+.xmail .xm-card{border:1px solid var(--gray-200);background:#fff;border-radius:14px;margin-bottom:18px;min-width:0;overflow:hidden}
+.xmail .xm-block{padding:22px 24px}
+.xmail .xm-block+.xm-block{border-top:1px solid var(--gray-200)}
+.xmail .xm-grid,.xmail .xm-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.xmail .xm-pair{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+.xmail .xm-row,.xmail .xm-fields,.xmail .xm-check{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.xmail .xm-between{justify-content:space-between}
+.xmail .xm-between>div:first-child{flex:1 1 19rem}
+.xmail .xm-top{margin-top:16px}
+.xmail .xm-row>*,.xmail label,.xmail form{min-width:0}
+.xmail label:not(.switch){display:block;font-weight:600}
+.xmail .form-control{margin-top:6px;width:100%;min-height:40px;padding:9px 12px;font:inherit;font-weight:400;color:var(--gray-800);line-height:1.45;border-radius:8px}
+.xmail textarea.form-control{resize:vertical;min-height:175px;line-height:1.65}
+.xmail textarea.xm-source{font:13px/1.6 Consolas,monospace;min-height:320px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f9fbfe;color:#243965;tab-size:2}
+.xmail .xm-formats{display:inline-flex;background:#edf2f9;border-radius:9px;padding:3px}
+.xmail .xm-formats label{position:relative;cursor:pointer}
+.xmail .xm-formats input{position:absolute;opacity:0;width:1px;height:1px}
+.xmail .xm-formats span{display:block;padding:5px 13px;font-size:13px;border-radius:7px;color:var(--gray-600)}
+.xmail .xm-formats input:checked+span{color:#1556be;background:#fff;box-shadow:0 1px 4px #304b7026}
+.xmail .xm-formats input:focus-visible+span{outline:2px solid #1d58b5}
+.xmail #xm-tools{margin:10px 0 8px;gap:8px}
+.xmail #xm-tools button{font-size:13px;font-weight:600;color:#174fa7;padding:6px 11px;background:#fff;border:1px solid #c7d7ed;border-radius:7px;cursor:pointer}
+.xmail #xm-tools button:hover{background:#eff5ff}
+.xmail #xm-tools #xm-undo{color:var(--gray-600)}
+.xmail #xm-mode-hint{margin-top:7px;font-size:12px}
+.xmail .switch{flex:none}
+.xmail .switch input:focus-visible+.slider{outline:2px solid #1d58b5;outline-offset:3px}
+.xmail h3{font-size:17px;letter-spacing:.01em}
+.xmail p,.xmail small{font-size:13px;color:var(--gray-600);line-height:1.65;font-weight:400}
+.xmail h3+p,.xmail p+p,.xmail .xm-row+p{margin-top:4px}
+.xmail .xm-row+.xm-top{margin-top:16px}
+.xmail .xm-pill{display:inline-block;font-size:12px;font-weight:600;color:#1c56b1;background:#edf5ff;border-radius:6px;padding:3px 8px;white-space:nowrap}
+.xmail .xm-good{color:#04745c;background:#e6f8f0}
+.xmail .xm-warn{color:#914308;background:#fff3d9}
+.xmail .btn:disabled,.xmail button:disabled{opacity:.55;cursor:default;box-shadow:none;transform:none}
+.xmail #xm-test input{flex:1 1 240px;max-width:490px;margin:0}
+.xmail #xm-dirty{color:#97530d}
+.xmail .xm-fields{gap:7px;margin-top:8px}
+.xmail .xm-fields button{color:#1c56b1;background:#f0f6ff;cursor:pointer;border:1px solid #d8e8ff;padding:6px 10px;border-radius:7px;font-size:13px}
+.xmail .xm-fields button:not(:disabled):hover{border-color:#92b7f4;background:#e1efff}
+.xmail .xm-preview{padding:16px 18px;background:var(--gray-50);border-radius:10px;margin-top:16px}
+.xmail .xm-preview strong{display:block;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--gray-200)}
+.xmail .xm-preview div{white-space:pre-wrap;line-height:1.8;max-height:32rem;overflow:auto}
+.xmail .xm-preview iframe{display:block;width:100%;max-width:100%;height:815px;border:none;border-radius:9px;background:white}
+.xmail .xm-reset{background:none;border:none;font-size:13px;color:#2356aa;cursor:pointer;padding:5px 0}
+.xmail .xm-reset:hover{text-decoration:underline}
+.xmail .xm-otp summary{cursor:pointer;font-size:15px;font-weight:600}
+.xmail .xm-otp .xm-preview{max-width:660px;margin:16px auto 0}
+.xmail .xm-otp iframe{height:530px}
+.xmail .xm-preview-card .xm-preview{padding:10px 0;background:none}
+.xmail .xm-preview-card .xm-preview strong{font-size:15px}
+.xmail .xm-preview-card .xm-preview iframe{height:clamp(510px,75vh,850px)}
+.xmail .xm-template #xm-body{min-height:240px}
+@media(min-width:1081px){.xmail .xm-preview-card{position:sticky;top:75px}}
+@media(min-width:1366px){.xmail:has(.xm-template){max-width:1400px}}
+.xmail .xm-callout{background:#fffaed;color:#854407;padding:12px 16px;border-radius:8px;margin-bottom:16px}
+.xmail label.xm-check{display:flex;flex-wrap:nowrap;cursor:pointer;font-weight:500}
+.xmail .xm-check input{height:16px;width:16px;flex:none;accent-color:#1d58b5}
+.xmail .xm-back{display:inline-block;margin-top:16px}
+.xmail .xm-counts{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}
+.xmail .xm-counts>div{background:var(--gray-50);padding:12px 16px;border-radius:10px}
+.xmail .xm-counts span{font-size:13px;display:block;color:var(--gray-600)}
+.xmail .xm-counts strong{font-size:22px;display:block;font-variant-numeric:tabular-nums}
+.xmail [data-count="sent"]{color:#04745c}
+.xmail [data-count="failed"],.xmail [data-count="uncertain"]{color:#934817}
+.xmail progress{display:block;width:100%;margin:16px 0 7px;height:10px;accent-color:#367aeb}
+.xmail .xm-empty{text-align:center;color:var(--gray-500)}
+.xmail .table-container{max-width:100%;min-width:0;overflow-x:auto}
+.xmail .table td,.xmail .table th{font-size:13px;white-space:nowrap;padding:12px 18px}
+.xmail .table td:last-child{white-space:normal;min-width:12em}
+@media(max-width:1080px){
+    .xmail .xm-counts{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .xmail .xm-template{grid-template-columns:minmax(0,1fr);gap:0}
+}
+@media(min-width:769px) and (max-width:1024px){
+    .admin-main:has(.xmail){margin-left:0;width:100%}
+    .admin-main:has(.xmail) .mobile-toggle{display:block}
+}
+@media(max-width:850px){
+    .xmail .xm-grid{grid-template-columns:minmax(0,1fr)}
+    .xmail .xm-block{padding:17px}
+    .xmail .table,.xmail .table tbody,.xmail .table tr{display:block;width:100%;min-width:0}
+    .xmail .table thead{display:none}
+    .xmail .table tr{padding:10px 17px;border-top:1px solid var(--gray-200)}
+    .xmail .table td,.xmail .table td:last-child{display:grid;grid-template-columns:65px minmax(0,1fr);gap:8px;padding:4px 0;border:none;min-width:0;white-space:normal;overflow-wrap:anywhere}
+    .xmail .table td::before{content:attr(data-label);color:var(--gray-500)}
+    .xmail .table .xm-pill{justify-self:start}
+}
+@media(max-width:600px){
+    .xmail .xm-tabs{gap:4px;justify-content:space-between}
+    .xmail .xm-tabs a{font-size:13px;padding:5px 0 10px}
+    .xmail .xm-counts{gap:7px}
+    .xmail .xm-counts>div{padding:9px 7px;text-align:center}
+    .xmail .xm-counts span{font-size:12px}
+    .xmail .xm-counts strong{font-size:19px}
+    .xmail .form-control{font-size:16px}
+    .xmail .xm-preview{padding:10px 0}
+    .xmail .xm-preview strong,.xmail .xm-preview div{padding-left:10px;padding-right:10px}
+    .xmail .xm-formats span{padding:5px 9px}
+    .xmail .btn{padding:10px 15px}
+}

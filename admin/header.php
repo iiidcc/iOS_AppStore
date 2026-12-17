@@ -3,13 +3,16 @@
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 require_once __DIR__ . '/branding.php';
 
-function renderHeader($title, $activeMenu = '') {
+function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     $menuItems = [
         ['id' => 'index', 'url' => 'index.php', 'icon' => 'chart', 'title' => '概览'],
         ['section' => '卡密相关'],
         ['id' => 'card_keys', 'url' => 'card_keys.php', 'icon' => 'credit-card', 'title' => '卡密管理'],
         ['id' => 'card_claim', 'url' => 'card_claim.php', 'icon' => 'gift', 'title' => '卡密领取'],
         ['id' => 'payments', 'url' => 'payments.php', 'icon' => 'credit-card', 'title' => '支付管理'],
+        ['id' => 'pay_products', 'url' => 'payments.php?tab=products', 'icon' => 'package', 'title' => '套餐管理'],
+        ['id' => 'pay_orders', 'url' => 'payments.php?tab=orders', 'icon' => 'receipt', 'title' => '订单管理'],
+        ['id' => 'pay_stats', 'url' => 'payments.php?tab=stats', 'icon' => 'revenue', 'title' => '营收统计'],
         ['section' => '设备管理'],
         ['id' => 'devices', 'url' => 'devices.php', 'icon' => 'smartphone', 'title' => '设备管理'],
         ['id' => 'black_list', 'url' => 'black_list.php', 'icon' => 'ban', 'title' => '设备黑名单'],
@@ -26,6 +29,7 @@ function renderHeader($title, $activeMenu = '') {
         ['id' => 'download_stats', 'url' => 'download_stats.php', 'icon' => 'chart', 'title' => '下载统计'],
         ['section' => '网站管理'],
         ['id' => 'site_settings', 'url' => 'site_settings.php', 'icon' => 'sliders', 'title' => '网站设置'],
+        ['id' => 'mail', 'url' => 'mail.php', 'icon' => 'mail', 'title' => '邮件中心'],
         ['id' => 'site_security', 'url' => 'site_security.php', 'icon' => 'lock', 'title' => '网站安全'],
     ];
     
@@ -48,6 +52,16 @@ function renderHeader($title, $activeMenu = '') {
     <link rel="stylesheet" href="assets/css/card_keys.css">
     <link rel="stylesheet" href="assets/css/devices.css">
     <link rel="stylesheet" href="assets/css/blacklist.css">
+    <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=4"><?php endif; ?>
+    <?php if ($paymentChannel === 'opcpay'): ?><link rel="stylesheet" href="assets/css/opcpay.css?v=1"><?php endif; ?>
+    <?php if ($paymentChannel): ?>
+    <style>
+        .payment-tabs{display:flex;gap:24px;max-width:1160px;margin:0 0 20px;border-bottom:1px solid var(--gray-200)}
+        .payment-tabs a{min-width:76px;padding:7px 12px 12px;text-align:center;border-bottom:3px solid transparent;font-size:15px;font-weight:600;color:var(--gray-600);text-decoration:none}
+        .payment-tabs a:hover,.payment-tabs [aria-current]{color:#1d58b5;border-color:#367aeb;text-decoration:none}
+        @media(max-width:600px){.payment-tabs{gap:0;margin-bottom:14px}.payment-tabs a{flex:1}}
+    </style>
+    <?php endif; ?>
 </head>
 <body>
     <div class="admin-wrapper">
@@ -70,11 +84,15 @@ function renderHeader($title, $activeMenu = '') {
                             <div class="nav-section-title"><?php echo $item['section']; ?></div>
                         </div>
                     <?php else: ?>
-                        <a href="<?php echo $item['url']; ?>" class="nav-link <?php echo $activeMenu === $item['id'] ? 'active' : ''; ?>">
+                        <a href="<?php echo $item['url']; ?>" class="nav-link <?php echo $activeMenu === $item['id'] ? 'active' : ''; ?>"<?= $activeMenu === $item['id'] ? ' aria-current="page"' : '' ?>>
                             <?php if ($item['icon'] === 'chart'): ?>
                                 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"></rect><rect width="7" height="5" x="14" y="3" rx="1"></rect><rect width="7" height="9" x="14" y="12" rx="1"></rect><rect width="7" height="5" x="3" y="16" rx="1"></rect></svg>
                             <?php elseif ($item['icon'] === 'credit-card'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+                            <?php elseif ($item['icon'] === 'receipt'): ?>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h6"/></svg>
+                            <?php elseif ($item['icon'] === 'revenue'): ?>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16h16M9 15v-3M14 15V6M19 15V9"/></svg>
                             <?php elseif ($item['icon'] === 'gift'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 12 20 2 4 2 4 12"/><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><path d="M12 7v10M7 12h10"/></svg>
                             <?php elseif ($item['icon'] === 'smartphone'): ?>
@@ -95,6 +113,8 @@ function renderHeader($title, $activeMenu = '') {
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                             <?php elseif ($item['icon'] === 'sliders'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                            <?php elseif ($item['icon'] === 'mail'): ?>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4.5" width="20" height="15" rx="2.5"/><path d="m3 6 9 7 9-7"/></svg>
                             <?php elseif ($item['icon'] === 'lock'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                             <?php endif; ?>
@@ -118,6 +138,12 @@ function renderHeader($title, $activeMenu = '') {
                 </div>
             </header>
             <div class="admin-content">
+                <?php if ($paymentChannel): ?>
+                <nav class="payment-tabs" aria-label="支付渠道">
+                    <a href="payments.php?tab=settings"<?= $paymentChannel === 'alipay' ? ' aria-current="page"' : '' ?>>支付宝</a>
+                    <a href="opcpay.php"<?= $paymentChannel === 'opcpay' ? ' aria-current="page"' : '' ?>>一人付</a>
+                </nav>
+                <?php endif; ?>
     <?php
 }
 

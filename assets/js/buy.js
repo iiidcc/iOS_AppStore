@@ -2,28 +2,51 @@
     'use strict';
     const $ = id => document.getElementById(id);
     const liveTest = document.body.dataset.liveTest==='1';
-    const routeLabel = {alipay:'当面付',balance:'免挂 · 余额',bill:'免挂 · 账单',hybrid:'免挂 · 余额 + 账单'};
+    const routeLabel = {alipay:'当面付',balance:'免挂 · 余额',bill:'免挂 · 账单',hybrid:'免挂 · 余额 + 账单',opcpay:'一人付'};
     const checkout = $('checkout'), lookup = $('lookup'), create = $('create');
     const liveNote = liveTest && $('live-price-note');
     const choice = () => document.querySelector('input[name="plan"]:checked');
     const methods = [...document.querySelectorAll('input[name=pay_method]')];
-    const payment = () => methods.find(input=>input.checked || input.type==='hidden');
+    const opcMethod = methods.find(input=>input.value==='opcpay');
+    const supportsPlan = input => liveTest || !input.dataset.planIds || input.dataset.planIds.split(',').includes(choice()?.value);
+    const catalogMode = method => liveTest && method?.dataset.liveKind==='catalog';
+    const catalogs = [...document.querySelectorAll('[data-live-catalog]')];
+    const payment = () => methods.find(input=>supportsPlan(input) && (input.checked || input.type==='hidden'));
+    let lastBaseMethod;
     const udid = () => $('xgp-device-id')?.value.trim() || '';
     let current, until, clock, timer, wakeCheck, revision = 0, busy = false, draft;
     const isTransfer = order => ['balance','bill','hybrid'].includes(order.route);
+    const isOpc = order => order?.route==='opcpay';
+    function opcUrl(raw) {
+        if (typeof raw!=='string' || !/^https:\/\//i.test(raw) || /[^\x21-\x7e]|\\/.test(raw)) return '';
+        try {
+            const url=new URL(raw);
+            if (url.protocol!=='https:' || url.port || url.username || url.password) return '';
+            const domains=['ai6666.com','alipay.com','alipay.cn','alipayplus.com'];
+            return domains.some(host=>url.hostname===host || url.hostname.endsWith('.'+host)) ? raw : '';
+        } catch { return ''; }
+    }
+    const opcReady = order => isOpc(order) && order.status==='pending' && order.ready &&
+        (!order.opc_status || order.opc_status==='WAITING') && order.remaining>0;
+    const opcCode = order => opcReady(order) ? opcUrl(order.qr) || opcUrl(order.purchase_url) : '';
+    const opcPage = order => opcReady(order) ? opcUrl(order.purchase_url) || opcUrl(order.qr) : '';
     const needsMarker = order => (order.route==='bill' || order.route==='hybrid') && order.needs_marker!==false;
     const numericOrderId = memo => typeof memo==='string' && /^[1-9][0-9]{7,9}$/.test(memo);
-    const canDisplayQr = order => order.status==='pending' && typeof order.qr==='string' && !!order.qr &&
+    const canDisplayQr = order => isOpc(order) ? !!opcCode(order) : order.status==='pending' && typeof order.qr==='string' && !!order.qr &&
         (!isTransfer(order) || (order.ready && (!needsMarker(order) || !!order.marker)));
     const stateLabels = {paid:'已支付',expired:'已超时',pending:'待付款',review:'待核对',cancelled:'已取消'};
     const validUdid = s => !s || /^(?:[\da-f]{8}-[\da-f]{16}|[\da-f]{40})$/i.test(s);
     const call = async (action, fields={}) => {
         const response = await fetch(liveTest ? 'buy.php?live_test=1' : 'buy.php', {
             method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',
-            body:new URLSearchParams({...fields, action, csrf:document.body.dataset.csrf})
+            body:new URLSearchParams({...(identity?.buyer ? {buyer:identity.buyer} : {}),...fields,action,csrf:document.body.dataset.csrf})
         });
         const body = await response.json();
         if (!response.ok || body.error) {
+            if (body.reset_email && identity) {
+                if (checkout.open) checkout.close();
+                identity.reset();
+            }
             const err = new Error(body.error || '请求未完成，请稍后重试。');
             err.reprice = liveTest && response.status===409 && body.reprice===true;
             throw err;
@@ -31,8 +54,17 @@
         return body;
     };
     const explain = err => err instanceof TypeError || err instanceof SyntaxError ? '连接中断，请先查询订单再决定是否重试。' : err.message;
-    // Only the public number belongs in the history entry. Reopening still
-    // requires a valid server session or the protected browser cookie.
+    const identity = !liveTest && window.xgpBuyMail ? window.xgpBuyMail({
+        call,explain,isBusy:()=>busy,
+        onChange:()=>{
+            draft=null;
+            rememberOpen(null);
+            resetHistory();
+            if (lookup.open) loadHistory();
+        }
+    }) : null;
+    // A pending order number is a navigation hint, never proof of ownership.
+    // The server verifies the mailbox or the administrator's test session.
     function rememberOpen(number) {
         try {
             const state={...history.state};
@@ -41,7 +73,7 @@
             history.replaceState(state,'');
         } catch { /* The server-side order list is always available. */ }
     }
-    function syncPlan() {
+    function syncPlan(event) {
         const pick = choice();
         if (!pick) return;
         $('amount').textContent = pick.dataset.price;
@@ -49,11 +81,12 @@
         $('chosen-term').textContent = pick.dataset.term;
         $('error').textContent = '';
         draft = null;
+        if (event && (liveTest || opcMethod)) syncMethod();
         if (!liveTest) try { sessionStorage.setItem('xgp.plan', pick.value); } catch {}
     }
     for (const input of document.querySelectorAll('input[name=plan]')) {
         input.addEventListener('change', syncPlan);
-        try { if (input.value===sessionStorage.getItem('xgp.plan')) input.checked = true; } catch {}
+        if (!liveTest) try { if (input.value===sessionStorage.getItem('xgp.plan')) input.checked = true; } catch {}
     }
     syncPlan();
     // A preview never reserves an amount or creates an order. Only the click
@@ -84,6 +117,7 @@
     }
     async function preview() {
         if (!liveNote || checkout.open || lookup.open || document.hidden || payment().disabled) return;
+        if (catalogMode(payment())) { showCatalog(payment()); return; }
         stopPreview();
         const version=offerVersion;
         create.disabled=true;
@@ -105,9 +139,46 @@
                 '暂时无法获取测试金额，请检查网络后刷新页面。' : err.message;
         }
     }
+    function showCatalog(method) {
+        stopPreview();
+        offerExpiry=0;
+        const group=catalogs.find(el=>el.dataset.liveCatalog===method.value);
+        const pick=group?.querySelector('input:checked') || group?.querySelector('input');
+        create.disabled=true;
+        if (!pick || !pick.dataset.cents || !pick.dataset.quote) {
+            liveNote.textContent='请重新读取平台套餐。';
+            return;
+        }
+        pick.checked=true;
+        $('chosen-name').textContent=pick.dataset.name;
+        $('chosen-term').textContent=pick.dataset.term;
+        $('amount').textContent=pick.dataset.price;
+        method.dataset.button=$('create-label').textContent='确认实测 ¥'+pick.dataset.price;
+        liveNote.textContent='平台原价 · 付款后核验交易和权益';
+        create.disabled=false;
+    }
     function syncMethod(event) {
+        if (opcMethod && !liveTest) {
+            const eligible=supportsPlan(opcMethod);
+            opcMethod.closest('.pay-option').hidden=!eligible;
+            if (!eligible && opcMethod.checked) {
+                opcMethod.checked=false;
+                const fallback=lastBaseMethod || methods.find(input=>input!==opcMethod);
+                if (fallback) fallback.checked=true;
+            }
+            if ($('methods-title')) $('methods-title').hidden=methods.filter(supportsPlan).length<2;
+            create.disabled=!payment();
+            if (create.disabled) {
+                $('create-label').textContent='此套餐暂无可用支付方式';
+                $('pay-assure').textContent='请选择其他套餐';
+                for (const rules of $('pay-rules').children) rules.hidden=true;
+                return;
+            }
+        }
         const pick = payment();
         if (!pick) return;
+        if (pick!==opcMethod) lastBaseMethod=pick;
+        identity?.route(pick);
         $('amount-label').textContent = pick.dataset.label;
         $('create-label').textContent = pick.dataset.button;
         $('pay-assure').textContent = pick.dataset.assure;
@@ -115,6 +186,13 @@
         $('error').textContent = '';
         draft = null;
         if (liveNote) {
+            for (const el of catalogs) el.hidden=el.dataset.liveCatalog!==pick.value;
+            $('live-slot-guide').hidden=catalogMode(pick);
+            if (catalogMode(pick)) { showCatalog(pick); return; }
+            const slot=document.querySelector('input[name=plan][value="0"]');
+            slot.checked=true;
+            $('chosen-name').textContent=slot.dataset.name;
+            $('chosen-term').textContent=slot.dataset.term;
             if (event) preview();
             else showOffer({amount:pick.dataset.liveAmount,quote:pick.dataset.liveQuote,wait:pick.dataset.liveWait});
         }
@@ -191,8 +269,16 @@
         if (!link || link!==event.currentTarget.getAttribute('href')) event.preventDefault();
         if (link && Date.now()>=until) { event.preventDefault();count(); }
     });
+    $('open-opcpay').addEventListener('click',event=>{
+        const link=checkout.open && opcPage(current);
+        if (!link || link!==event.currentTarget.getAttribute('href') || Date.now()>=until) event.preventDefault();
+        if (link && Date.now()>=until) count();
+    });
     function clearQr() {
         $('pay-code').hidden = true;
+        $('open-opcpay').hidden=true;
+        $('open-opcpay').removeAttribute('href');
+        $('qrbox').hidden=$('save').hidden=false;
         $('open-alipay').hidden=true;
         $('open-alipay').removeAttribute('href');
         $('qr').width = 1;
@@ -229,27 +315,130 @@
         button.append(name,state);
         return button;
     }
-    let listVersion=0, listTimer, listSnapshot='';
+    const devicePanel = !liveTest && $('device-lookup');
+    const sandboxSwitch = !liveTest && $('sandbox-history');
+    let deviceView=false, deviceRevision=0;
+    function resetDevice() {
+        if (!devicePanel) return;
+        ++deviceRevision;
+        $('device-submit').disabled=false;
+        $('device-results').replaceChildren();
+        $('device-message').textContent='';
+        $('device-message').removeAttribute('data-error');
+    }
+    function deviceResult({device,cards}) {
+        const root=$('device-results');
+        const el=(tag,text='')=>{
+            const n=document.createElement(tag);
+            n.textContent=text;
+            return n;
+        };
+        const labels={active:'授权有效',disabled:'已禁用',expired:'已过期',blocked:'已停用',
+            unknown:'待核对',current:'当前绑定',previous:'历史绑定'};
+        function record(title,status,rows,summary=false) {
+            const block=el(summary?'section':'article'), header=el('h3',title);
+            if (summary) block.className='device-summary';
+            const badge=el('span',labels[status] || '待核对');
+            badge.dataset.state=status;
+            header.append(badge);
+            const list=el('dl');
+            for (const [key,value] of rows) {
+                const row=el('div');
+                row.append(el('dt',key),el('dd',value || '未记录'));
+                list.append(row);
+            }
+            block.append(header,list);
+            root.append(block);
+            return block;
+        }
+        if (!device && !cards.length) {
+            $('device-message').textContent='未找到绑定记录。请核对 UDID；仅购买、尚未激活的卡密无法通过设备查询。';
+            return;
+        }
+        if (device) record('设备授权',device.status,[['绑定时间',device.bound_at],['授权截止',device.expires]],true);
+        if (cards.length) root.append(el('h3','激活记录 · '+cards.length+' 张'));
+        for (const c of cards) {
+            const details=[['卡密',c.card || (c.tail?'•••• '+c.tail:'已隐藏')],['激活时间',c.used_at],['到期时间',c.expires]];
+            if (c.order && c.order_no) details.push(['订单号',c.order_no],['套餐',c.order.plan],
+                ['实付','¥'+c.order.amount],['下单时间',c.order.created_at],['付款时间',c.order.paid_at]);
+            const block=record(c.label,c.status,details);
+            if (c.order_no && identity?.verified && devicePanel.dataset.view==='buyer') {
+                const link=el('button','查看订单与激活 →');
+                link.type='button';
+                link.addEventListener('click',()=>lookupOrder(c.order_no));
+                block.append(link);
+            }
+        }
+        const tip=el('p','仅展示最近 20 条留存记录。站外订单的付款信息请在原购买平台查询。');
+        tip.className='device-foot';
+        root.append(tip);
+    }
+    if (devicePanel) {
+        $('device-mode').addEventListener('click',()=>{if (!busy && !deviceView) openHistory(false,true);});
+        $('order-mode').addEventListener('click',()=>{if (!busy && (deviceView || sandboxHistory)) openHistory();});
+        $('device-query').addEventListener('input',resetDevice);
+        $('device-form').addEventListener('submit',async event=>{
+            event.preventDefault();
+            if (!lookup.open || !deviceView || busy || $('device-submit').disabled) return;
+            resetDevice();
+            const id=$('device-query').value.trim(), msg=$('device-message');
+            if (!id || !validUdid(id)) {
+                msg.textContent='请填写 8 位-16 位或旧设备的 40 位 UDID。';
+                msg.dataset.error='1';
+                return;
+            }
+            const rev=deviceRevision;
+            $('device-submit').disabled=true;
+            msg.textContent='正在查询设备授权…';
+            try {
+                const result=await call('device_cards',{udid:id});
+                if (rev!==deviceRevision || !deviceView || !lookup.open) return;
+                msg.textContent='';
+                deviceResult(result);
+            } catch (err) {
+                if (rev!==deviceRevision) return;
+                msg.textContent=err instanceof TypeError || err instanceof SyntaxError ? '查询失败，请稍后重试。' : err.message;
+                msg.dataset.error='1';
+            } finally {
+                if (rev===deviceRevision) $('device-submit').disabled=false;
+            }
+        });
+    }
+    let listVersion=0, listTimer, listSnapshot='', sandboxHistory=false;
     function stopHistory() {
         ++listVersion;
         clearTimeout(listTimer);
     }
-    async function loadHistory() {
-        if (!lookup.open || document.hidden) return;
+    function resetHistory() {
         stopHistory();
+        resetDevice();
+        listSnapshot='';
+        $('history').replaceChildren();
+        $('history-info').textContent=$('recover-error').textContent='';
+        $('history-refresh').disabled=false;
+    }
+    async function loadHistory() {
+        if (!lookup.open || document.hidden || deviceView) return;
+        stopHistory();
+        const needsEmail=!liveTest && !sandboxHistory && !identity?.verified;
+        lookup.querySelector('.history-tools').hidden=needsEmail;
+        if (needsEmail) {
+            if (!identity) $('history-info').textContent='邮箱验证未加载，请刷新页面。';
+            return;
+        }
         const pending=listVersion;
         $('history-refresh').disabled=true;
         if (!listSnapshot) $('history-info').textContent='正在查询…';
         try {
-            const {items}=await call('history');
+            const {items}=await call('history',liveTest?{}:{scope:sandboxHistory?'sandbox':'email'});
             if (pending!==listVersion || !lookup.open) return;
             const snapshot=JSON.stringify(items);
             if (listSnapshot!==snapshot) {
                 $('history').replaceChildren(...items.map(historyRow));
                 listSnapshot=snapshot;
             }
-            $('history-info').textContent=items.length?'':'此浏览器暂无订单。';
-            $('history-clear').hidden=!items.length;
+            $('history-info').textContent=items.length?'':liveTest?'本次会话暂无测试订单。':
+                sandboxHistory?'本次会话暂无沙箱订单。':'该邮箱暂无订单。';
             // List refresh reads local status only, never calls the gateway.
             if (items.some(item=>item.status==='pending')) listTimer=setTimeout(loadHistory,4000);
         } catch(err) {
@@ -258,49 +447,62 @@
             if (pending===listVersion) $('history-refresh').disabled=false;
         }
     }
-    function openHistory() {
-        $('recover-error').textContent='';
-        lookup.showModal();
+    function openHistory(sandbox=false,device=false) {
+        resetHistory();
+        deviceView=!!devicePanel && device;
+        sandboxHistory=!!sandboxSwitch && !deviceView && !!sandbox;
+        if (devicePanel) {
+            devicePanel.hidden=!deviceView;
+            $('device-mode').setAttribute('aria-pressed',String(deviceView));
+            $('order-mode').setAttribute('aria-pressed',String(!deviceView));
+            $('mail-lookup').hidden=deviceView || sandboxHistory;
+            lookup.querySelector('.history-tools').hidden=deviceView;
+            if (deviceView && !$('device-query').value) {
+                let value=udid();
+                if (!value) {
+                    try { value=localStorage.getItem('xgp.udid.v1') || ''; } catch { /* Manual input still works. */ }
+                }
+                if (value && validUdid(value)) $('device-query').value=value;
+            }
+        }
+        if (sandboxSwitch) {
+            sandboxSwitch.hidden=deviceView;
+            sandboxSwitch.textContent=sandboxHistory?'返回邮箱订单':'查看会话沙箱订单';
+        }
+        if (!lookup.open) lookup.showModal();
         lookup.scrollTop=0;
         loadHistory();
     }
-    $('history-refresh').addEventListener('click',loadHistory);
-    $('history-clear').addEventListener('click',async()=>{
-        if (busy || !window.confirm(liveTest ? '清除本次会话的测试记录？后台订单仍会保留。' :
-            '清除本机订单记录？不会取消订单或删除卡密。清除后需使用完整查询凭证找回，请确认已保存。')) return;
-        busy=true;
-        stopHistory();
-        $('history-clear').disabled=$('history-refresh').disabled=true;
-        try {
-            await call('forget');
-            rememberOpen(null);
-            $('history').replaceChildren();
-            $('history-clear').hidden=true;
-            $('receipt').value='';
-            $('recover-error').textContent='';
-            $('history-info').textContent='本机记录已清除，订单仍可凭证找回。';
-            listSnapshot='';
-        } catch(err) { $('history-info').textContent=explain(err); }
-        finally {
-            busy=false;
-            $('history-clear').disabled=$('history-refresh').disabled=false;
-        }
+    if (sandboxSwitch) sandboxSwitch.addEventListener('click',()=>{
+        if (!busy) openHistory(!sandboxHistory);
     });
+    $('history-refresh').addEventListener('click',loadHistory);
     lookup.addEventListener('close',()=>{
-        stopHistory();
-        $('history').replaceChildren();
-        $('receipt').value='';
-        $('history-clear').hidden=true;
-        listSnapshot='';
+        resetHistory();
+        if (devicePanel) $('device-query').value='';
         if (liveNote) preview();
     });
     function paymentNote(order) {
+        if (isOpc(order)) {
+            if (order.live_test && order.status==='paid') {
+                return order.opc_valid_until ? '平台权益到期：'+new Date(order.opc_valid_until*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+'（北京时间）' : '已确认平台权益，不发本站卡密。';
+            }
+            if (order.status==='paid' && order.card) return '';
+            if (order.opc_status==='REFUNDED') return '平台已确认退款。如有疑问，请凭订单编号联系站长。';
+            if (order.opc_status==='FAILED') return '付款入口创建失败。如已扣款，请保留付款记录并联系站长。';
+            if (order.status==='review' || order.opc_status==='REVIEW') return '订单信息需要核对，请勿重复付款。请凭订单编号联系站长。';
+            if (order.opc_status==='PAID') return '已确认付款，正在核实本次时长包权益。请勿重复付款。';
+            if (order.status==='expired') return '付款时间已结束。已付款请查询原订单，不要再次付款。';
+            if (order.status==='pending' && !canDisplayQr(order)) return '等待平台确认原订单，请勿重复下单或付款。';
+            return order.live_test?'支付后将自动核验交易及权益，请在「测试订单」查看结果。':'付款后需等待平台核验。请在「我的订单」查看进度。';
+        }
         if (order.live_test && ['cancelled','review','expired'].includes(order.status)) {
             return '请勿继续付款。如已支付，请到后台「订单管理」核对结果。';
         }
         if (order.status==='cancelled') return '本单已停止自动核对，请勿再转账。如已付款，请凭订单编号联系站长。';
-        if (order.status==='review') return '这笔转账未能自动确认，需要站长核对。请勿重复付款，请保存查询凭证，凭订单编号联系站长。';
-        if (order.status==='expired') return '付款时间已结束，请勿再扫码或转账。已付款但未收到卡密？请保存查询凭证，凭订单编号联系站长。';
+        const contact='请凭订单编号联系站长。';
+        if (order.status==='review') return '这笔转账未能自动确认，需要站长核对。请勿重复付款，'+contact;
+        if (order.status==='expired') return '付款时间已结束，请勿再扫码或转账。已付款但未收到卡密？'+contact;
         if (order.status!=='pending') return '';
         if (isTransfer(order) && !canDisplayQr(order)) return '正在准备收款信息，请先不要付款。系统会自动重试。';
         if (!order.qr) return '暂未获得付款码。如已付款，请先查单，不要重复支付。';
@@ -331,7 +533,26 @@
         $('marker-row').replaceChildren(info,button);
         $('marker-row').hidden=false;
     }
+    function renderOpc(order) {
+        const link=opcPage(order);
+        if (!link) return;
+        $('transfer-info').hidden=true;
+        $('instructions').classList.remove('exact-payment');
+        $('instructions').textContent='使用支付宝扫码，或打开官方付款页。请核对套餐与金额。';
+        $('open-opcpay').setAttribute('href',link);
+        $('open-opcpay').hidden=false;
+        try {
+            renderQr(opcCode(order),false);
+        } catch {
+            // Long provider links may exceed QR capacity. The validated,
+            // user-initiated HTTPS link still works without a QR image.
+            $('qrbox').hidden=$('save').hidden=true;
+            $('instructions').textContent='无法显示二维码，请打开官方付款页核对套餐与金额。';
+        }
+        $('pay-code').hidden=false;
+    }
     function renderPayment(order) {
+        if (isOpc(order)) return renderOpc(order);
         const transfer = isTransfer(order);
         const link = transferLink(order);
         const fixed=transfer && !order.prefill_memo && /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{5,256}\/?$/.test(order.qr);
@@ -380,10 +601,12 @@
         const transfer = isTransfer(order);
         // Poll the site's order record independently of gateway checks. Keep
         // the original F2F fallback (5 x 3.2s) and frozen transfer interval.
-        const interval = transfer ? Math.max(1,Number(order.interval)||10)*1000 : 16000;
+        const opc=isOpc(order);
+        const interval = opc ? Math.max(15,Number(order.interval)||15)*1000 :
+            transfer ? Math.max(1,Number(order.interval)||10)*1000 : 16000;
         const rev = revision;
         let nextRefresh = Date.now()+interval, running = false;
-        const fallback = () => !transfer || !order.background;
+        const fallback = () => (!transfer && !opc) || !order.background;
         const schedule = (delay=2000) => {
             if (rev!==revision || !checkout.open || document.hidden || Date.now()>=until) return;
             clearTimeout(timer);
@@ -397,7 +620,7 @@
             if (Date.now()>=until) { count(); return; }
             // A foreground return reads immediately. When the worker is
             // healthy it owns reconciliation; no extra gateway trip is needed.
-            const refresh = fallback() && (immediate || Date.now()>=nextRefresh);
+            const refresh = fallback() && ((immediate && !opc) || Date.now()>=nextRefresh);
             if (refresh) nextRefresh=Date.now()+interval;
             running=true;
             try { await query(refresh?'refresh':'poll',false); }
@@ -412,6 +635,7 @@
         current=order;
         const paid = order.status==='paid', pending = order.status==='pending';
         const ok = paid && order.card && !order.sandbox && !order.live_test;
+        const opc=isOpc(order);
         const transfer = isTransfer(order);
         const canPay = canDisplayQr(order);
         rememberOpen(pending ? order.number : null);
@@ -426,8 +650,14 @@
             pending:transfer?'支付宝扫码转账':'支付宝扫码付款',
             review:'需要人工核对'
         })[order.status] || '订单详情';
-        $('detail').textContent=(order.live_test ? routeLabel[order.route] : order.name)+(transfer && canPay?'':' · ¥'+order.amount)+(order.sandbox?' · 沙箱':'');
-        $('pay-now').hidden=!pending;
+        if (opc && !ok) {
+            if (order.opc_status==='REFUNDED') $('pay-title').textContent='已退款';
+            else if (order.opc_status==='FAILED') $('pay-title').textContent='未能创建付款入口';
+            else if (order.opc_status==='PAID' && order.status!=='review') $('pay-title').textContent='已付款，核对权益中';
+            else if (pending) $('pay-title').textContent=canPay?'一人付 · 确认付款':'一人付 · 等待确认';
+        }
+        $('detail').textContent=(order.live_test ? (routeLabel[order.route] || '实付测试')+(opc?' · '+order.name:'') : order.name)+(transfer && canPay?'':' · ¥'+order.amount)+(order.sandbox?' · 沙箱':'');
+        $('pay-now').hidden=!pending || (opc && !canPay);
         $('success').hidden=!paid;
         $('feedback').textContent=order.notice || '';
         $('payment-note').textContent=paymentNote(order);
@@ -436,8 +666,12 @@
         if ($('cancel-order')) $('cancel-order').hidden=!(pending && transfer);
         $('refresh').textContent=pending ? '查询付款结果' : '查询订单状态';
         $('copy-card').hidden = $('activate').hidden = !ok;
+        if (identity) {
+            $('mail-help').hidden=!order.mail;
+            $('mail-resend').hidden=!(order.mail && ok);
+        }
         $('card-label').hidden=!ok;
-        $('card').textContent=paid ? (order.live_test ? '已记录结果，不发卡' : order.card || '卡密记录已移除，请联系站长。') : '';
+        $('card').textContent=paid ? (order.live_test ? '已记录结果，不发卡' : order.sandbox ? '沙箱模拟卡（不可激活）' : order.card || '卡密记录已移除，请联系站长。') : '';
         if (lookup.open) lookup.close();
         if (!checkout.open) checkout.showModal();
         checkout.scrollTop=0;
@@ -457,11 +691,29 @@
         rememberOpen(null);
         current=undefined;
         $('card').textContent='';
+        $('number').textContent=$('detail').textContent=$('feedback').textContent=$('payment-note').textContent='';
+        $('forward').elements.claim_prefill.value='';
         clearQr();
         if (liveNote) preview();
     });
-    $('find').addEventListener('click',openHistory);
-    $('history-back').addEventListener('click',()=>{ checkout.close();openHistory(); });
+    $('find').addEventListener('click',()=>openHistory());
+    $('history-back').addEventListener('click',()=>{
+        const sandbox=current?.sandbox;
+        checkout.close();
+        openHistory(sandbox);
+    });
+    $('mail-resend')?.addEventListener('click',async event=>{
+        if (busy || !current?.mail || !current.card || current.status!=='paid') return;
+        const button=event.currentTarget,rev=revision;
+        button.disabled=true;
+        $('feedback').textContent='正在申请重发…';
+        try {
+            await call('mail_resend',{number:current.number});
+            if (rev===revision) $('feedback').textContent='已申请重发同一卡密至原邮箱，请查收。';
+        } catch(err) {
+            if (rev===revision) $('feedback').textContent=explain(err);
+        } finally { button.disabled=false; }
+    });
     $('cancel-order')?.addEventListener('click',async()=>{
         const order=current;
         if (busy || order?.status!=='pending' || !isTransfer(order)) return;
@@ -486,13 +738,12 @@
             }
         } finally { busy=false; }
     });
-    async function lookupOrder(fields,restore=false) {
+    async function lookupOrder(number,restore=false) {
         if (busy) return;
         busy=true;
         try {
-            const o=await call('lookup',fields);
+            const o=await call('lookup',{number});
             if (restore || lookup.open) {
-                $('receipt').value='';
                 show(o);
                 wakeCheck?.();
             }
@@ -502,32 +753,43 @@
         }
         finally { busy=false; }
     }
-    $('recover').addEventListener('submit',e=>{e.preventDefault();lookupOrder({receipt:$('receipt').value.trim()});});
     $('history').addEventListener('click',e=>{
         const button=e.target.closest('[data-number]');
-        if (button) lookupOrder({number:button.dataset.number});
+        if (button) lookupOrder(button.dataset.number);
     });
     create?.addEventListener('click',async()=>{
         if (busy) return;
         const pick = choice(), method = payment();
         if (!pick || !validUdid(udid())) { $('error').textContent='请核对设备 UDID，或留空购买。';return; }
         if (!method) { $('error').textContent='请选择支付方式。';return; }
+        if (method.dataset.verify==='1' && !identity?.allow()) {
+            $('error').textContent=identity?'请先完成收件邮箱验证。':'邮箱验证未加载，请刷新页面。';
+            return;
+        }
         if (liveNote) {
             if (create.disabled || checkout.open || lookup.open) return;
             if (offerExpiry && Date.now()>=offerExpiry) { preview();return; }
+            if (catalogMode(method)) {
+                if (pick.closest('[data-live-catalog]')?.dataset.liveCatalog!==method.value || !pick.dataset.cents) return;
+                const name=method.closest('.pay-option').querySelector('.method-copy').firstChild.textContent.trim();
+                if (!window.confirm(name+' · '+pick.dataset.name+'\n按平台原价实付 ¥'+pick.dataset.price+'，不是一分钱测试。\n付款后将产生真实平台权益，本站不发卡、不自动退款。\n\n确认创建实测订单？')) return;
+            }
             stopPreview();
         }
         $('error').textContent='';
         busy=true;
-        const controls=[create,...methods,...document.querySelectorAll('input[name=plan]')];
+        const controls=[create,...methods,...document.querySelectorAll('input[name=plan],#mail-checkout input[name=news]')];
         for (const input of controls) input.disabled=true;
         $('create-label').textContent='正在创建订单…';
         try {
             if (!draft) draft=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+            const subscribe=identity?.subscribe() || '0';
             const result=await call('create',{
                 attempt:draft,plan:pick.value,quote:pick.dataset.quote,
-                pay_method:method.value,policy:method.dataset.policy
+                ...(catalogMode(method) ? {confirm_price:pick.dataset.cents} : {}),
+                pay_method:method.value,policy:method.dataset.policy,subscribe
             });
+            if (result.mail && subscribe==='1') identity?.subscribed();
             draft=null;
             show(result);
         } catch(err) {
@@ -554,6 +816,7 @@
             if (rev!==revision && !(current.status==='expired' && ['paid','review'].includes(result.status))) return;
             if (current.status==='expired' && result.status==='pending') return;
             if (result.status!==current.status || result.qr!==current.qr || result.ready!==current.ready || result.marker!==current.marker ||
+                result.purchase_url!==current.purchase_url || result.opc_status!==current.opc_status ||
                 result.prefill_memo!==current.prefill_memo || result.needs_marker!==current.needs_marker) {
                 show(result); return;
             }
@@ -582,10 +845,15 @@
         wakeCheck?.();
     }
     document.addEventListener('visibilitychange',resume);
-    window.addEventListener('pageshow',e=>{ if (e.persisted) resume(); });
+    window.addEventListener('pageshow',e=>{
+        if (!e.persisted) return;
+        // Re-read server-side identity on back/forward navigation. A different
+        // tab may have switched accounts while this page was suspended.
+        if (identity) location.reload();
+        else resume();
+    });
     window.addEventListener('online',resume);
     $('copy-amount').addEventListener('click',()=>copy(current.amount,'已复制实付金额。'));
-    $('copy-receipt').addEventListener('click',()=>copy(current.receipt,'已复制查询凭证，请妥善保存。'));
     $('copy-card').addEventListener('click',()=>copy(current.card,'已复制卡密。'));
     $('activate').addEventListener('click',async()=>{
         const rev=revision;
@@ -600,7 +868,10 @@
         finally { $('activate').disabled=false; }
     });
     const openNumber=history.state?.xgpCheckout;
-    if ((liveTest ? /^T[0-9A-F]{31}$/ : /^[0-9A-F]{32}$/).test(openNumber)) {
-        lookupOrder({number:openNumber},true);
+    if (devicePanel && window.location?.hash==='#device') {
+        history.replaceState(history.state,'',location.pathname+location.search);
+        openHistory(false,true);
+    } else if ((liveTest ? /^T[0-9A-F]{31}$/ : /^[0-9A-F]{32}$/).test(openNumber)) {
+        lookupOrder(openNumber,true);
     }
 })();

@@ -18,14 +18,22 @@ function xgpBrandIconUrl($value): string {
     return '/' . ltrim($value, '/');
 }
 
-// The homepage and catalog both use the saved source purchase link. Empty or invalid links stay hidden.
+// Feed readers may cache payURL indefinitely. Give them a stable, configured
+// origin, never the saved shop, the unlock endpoint, or the request's Host.
+function xgpPurchaseEntryUrl(): string {
+    $base = defined('SYSTEM_URL') ? xgpSiteUrl(SYSTEM_URL) : '';
+    return $base === '' ? '' : $base . '/purchase.php';
+}
+
+// The homepage and catalog show the actual destination instead of the feed URL.
 function xgpPurchaseUrl($value, $route = 'external'): string {
-    if ($route === 'private') return '';
-    if ($route === 'alipay' && defined('SYSTEM_URL')) {
-        $authority = xgpSiteAuthority(SYSTEM_URL);
-        if ($authority !== '') return 'https://' . $authority . '/buy.php';
+    if ($route === 'alipay') {
+        $authority = defined('SYSTEM_URL') ? xgpSiteAuthority(SYSTEM_URL) : '';
+        return $authority === '' ? '' : 'https://' . $authority . '/buy.php';
     }
-    $url = is_string($value) ? trim($value) : '';
+    if (!in_array($route, ['external', ''], true)) return '';
+    if (!is_string($value) || preg_match('/[\x00-\x1f\x7f]/', $value)) return '';
+    $url = trim($value);
     if ($url === '' || preg_match('/[\x00-\x20\x7f\\\\]/', $url)) return '';
     if (filter_var($url, FILTER_VALIDATE_URL) === false) return '';
     $parts = parse_url($url);

@@ -62,7 +62,7 @@ function xgpPayWorkerSelect($db, bool $firstOnly): array
 
 function xgpPayWorkerHasWork($db): bool
 {
-    return (bool)xgpPayWorkerSelect($db,true);
+    return (bool)xgpPayWorkerSelect($db,true) || (function_exists('xgpOpcWork') && xgpOpcWork($db,false));
 }
 
 /** An expired order with a missing final interval is not proof of nonpayment.
@@ -84,7 +84,7 @@ function xgpPayWorkerSweep($db): int
     do {
         $rows = xgpPaySql($db,"SELECT o.order_no FROM $orders o JOIN $terms t ON t.order_no=o.order_no
             WHERE o.created_at>? AND o.created_at<=? AND o.created_at+t.ttl>(?+0) AND o.created_at+t.ttl<=(?+0)
-            AND o.paid_at IS NULL AND t.review_ref IS NULL AND t.route<>'alipay' AND t.ready_at>0
+            AND o.paid_at IS NULL AND t.review_ref IS NULL AND t.route IN ('balance','bill','hybrid') AND t.ready_at>0
             AND NOT EXISTS (SELECT 1 FROM $cancel x WHERE x.order_no=o.order_no)
             AND o.last_poll>0 AND o.created_at+t.ttl-o.last_poll>t.interval_s+4 LIMIT 100",
             [max(0,$last-1800),$now-60,$last,$now])->fetchAll(PDO::FETCH_COLUMN);
@@ -111,7 +111,10 @@ function xgpPayWorkerTick($db, ?string $workerId=null, ?callable $heartbeat=null
         $groups[$key]['interval_s'] = min((int)$groups[$key]['interval_s'],(int)$order['interval_s']);
     }
     $stats = ['groups'=>count($groups),'errors'=>0];
-    if (!$groups) return $stats;
+    if (!$groups) {
+        if (function_exists('xgpOpcWork') && xgpOpcWork($db,true)) ++$stats['groups'];
+        return $stats;
+    }
     $watch = $db->getTable('xgp_pay_watch');
     foreach (array_chunk(array_keys($groups),200) as $keys) {
         $in = implode(',',array_fill(0,count($keys),'?'));
@@ -135,5 +138,6 @@ function xgpPayWorkerTick($db, ?string $workerId=null, ?callable $heartbeat=null
             }
         }
     }
+    if (function_exists('xgpOpcWork') && (!$heartbeat || $heartbeat()) && xgpOpcWork($db,true)) ++$stats['groups'];
     return $stats;
 }

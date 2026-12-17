@@ -729,6 +729,7 @@ function xgpPayMonitor($db, array $order, ?callable $factory=null, ?string $work
         if ($pdo->inTransaction()) $pdo->rollBack();
         xgpPaySql($db,"UPDATE $watch SET owner_id='',lease_until=0 WHERE watch_key=? AND owner_id=?",[$key,$owner]);
     }
+    xgpMailAfterCommit($db);
 }
 
 /** Admin only, after CSRF and explicit verification. Shares the same receipt namespace as automatic issuance. */
@@ -762,6 +763,7 @@ function xgpPayApprove($db,string $number,string $reviewRef,string $logId=''): a
         xgpPaySql($db,"UPDATE $matches SET log_hash=? WHERE order_no=?",[$hash,$number]);
         $paid = xgpPayIssueInTransaction($db,$number,'T'.substr($hash,0,63),$order['cents'],$order['channel'],$reviewRef);
         $pdo->commit();
+        xgpMailAfterCommit($db);
         return $paid;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();

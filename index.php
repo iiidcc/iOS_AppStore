@@ -387,6 +387,9 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 }
 
 .xgp-home #activate { scroll-margin-top: 16px; }
+.xgp-home .xgp-card-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 14px; }
+.xgp-home .xgp-card-query { font-size:14px; font-weight:600; color:#075c63; padding:6px 0; text-decoration:none; }
+.xgp-home .xgp-card-query:hover { text-decoration:underline; }
 .xgp-home .xgp-form-description.prefilled { color: #106445; }
 .xgp-home .xgp-form-description.prefill-expired { color: var(--el-color-danger); }
 
@@ -1195,7 +1198,8 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 
         <div class="el-card">
             <div class="el-card__header">
-                <span class="el-card__title">激活信息</span>
+                <div class="xgp-card-heading"><span class="el-card__title">激活信息</span>
+                    <a class="xgp-card-query" href="buy.php#device">查询设备授权 →</a></div>
             </div>
             <div class="el-card__body">
                 <div class="el-descriptions">
@@ -1217,7 +1221,8 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
         <?php else: ?>
         <div class="el-card" id="activate">
             <div class="el-card__header">
-                <span class="el-card__title">卡密激活</span>
+                <div class="xgp-card-heading"><span class="el-card__title">卡密激活</span>
+                    <a class="xgp-card-query" href="buy.php#device">查询设备授权 →</a></div>
                 <?php if ($prefillKey !== ''): ?>
                 <p class="xgp-form-description prefilled" role="status"><i class="fa fa-check-circle" aria-hidden="true"></i> 卡密和 UDID 已填好，请核对后激活。</p>
                 <?php elseif ($fromClaim): ?>
