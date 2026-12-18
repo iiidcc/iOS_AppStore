@@ -42,6 +42,9 @@ class App {
         if (!isset($categoryData['updatetime'])) {
             $categoryData['updatetime'] = time();
         }
+        if (array_key_exists('status', $categoryData)) {
+            return $this->writeManualState($id, $categoryData);
+        }
         return $this->db->update('category', $categoryData, "id = ?", [$id]);
     }
     
@@ -49,7 +52,7 @@ class App {
      * 删除应用
      */
     public function delete($id) {
-        return $this->db->delete('category', "id = ?", [$id]);
+        return $this->writeManualState($id, null);
     }
     
     /**
@@ -135,14 +138,49 @@ class App {
      * 启用应用
      */
     public function enable($id) {
-        return $this->db->update('category', ['status' => 'normal'], "id = ?", [$id]);
+        return $this->writeManualState($id, ['status' => 'normal']);
     }
     
     /**
      * 禁用应用
      */
     public function disable($id) {
-        return $this->db->update('category', ['status' => 'hidden'], "id = ?", [$id]);
+        return $this->writeManualState($id, ['status' => 'hidden']);
+    }
+
+    // Even a no-op hide of an already auto-hidden row records an explicit choice.
+    private function writeManualState($id, ?array $data) {
+        $pdo = $this->db->getPdo();
+        $own = !$pdo->inTransaction();
+        if ($own) $pdo->beginTransaction();
+        try {
+            $changed = $data === null
+                ? $this->db->delete('category', 'id = ?', [$id])
+                : $this->db->update('category', $data, 'id = ?', [$id]);
+            self::clearAutoHidden($pdo, $this->db->getTable(''), [$id]);
+            if ($own) $pdo->commit();
+            return $changed;
+        } catch (Throwable $e) {
+            if ($own && $pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /** Called after locking the catalog rows; never install or enable aggregation here. */
+    public static function clearAutoHidden(PDO $pdo, string $prefix, array $ids): void {
+        if (!$pdo->inTransaction() || !$ids || !preg_match('/\A[a-zA-Z0-9_]*\z/', $prefix)) {
+            throw new LogicException('Invalid application state change');
+        }
+        $table = $prefix . 'xgp_multi_apps';
+        $exists = $pdo->prepare($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
+            ? 'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?'
+            : "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+        $exists->execute([$table]);
+        if (!$exists->fetchColumn()) return;
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        // Retain the last approved hash so sync can detect a manually replaced URL.
+        $pdo->prepare("UPDATE `$table` SET auto_hidden=0 WHERE auto_hidden=1 AND app_id IN ($in)")
+            ->execute(array_values($ids));
     }
     
     /**

@@ -505,6 +505,7 @@ function returnUnauthorizedSource($siteConfig, $deviceId = 'unknown') {
     // An empty visible catalog must stay empty; never include hidden applications.
     
     $appList = [];
+    $cdnContext = xgpDownloadPublicContext($db);
     foreach ($apps as $app) {
         $appData = App::formatForApi($app);
         // 未授权用户：lock=1 付费应用隐藏下载链接，lock=0 免费应用显示下载链接
@@ -513,7 +514,7 @@ function returnUnauthorizedSource($siteConfig, $deviceId = 'unknown') {
         }
         // 确保所有必需字段存在
         $appData['versionDate'] = $appData['versionDate'] ?: date('Y-m-d\TH:i:sP');
-        $appList[] = $appData;
+        $appList[] = xgpDownloadApp($cdnContext, $app, $appData);
     }
     
     // 获取统计信息

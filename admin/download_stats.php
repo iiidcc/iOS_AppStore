@@ -56,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             VALUES ('download_stats_enabled','basic','下载统计','switch',?,'',?,?)
             ON DUPLICATE KEY UPDATE value=VALUES(value), updatetime=VALUES(updatetime)", [$value, time(), time()]);
         logOperation('下载统计', $value === '1' ? '开启' : '关闭');
-        redirectAfterPost($target, $value === '1' ? '已开启。设备刷新软件源后生效。' : '已停止记录。刷新软件源后将恢复原始链接。');
+        redirectAfterPost($target, $value === '1' ? '已开启。设备刷新软件源后生效。' : '已停止记录。刷新软件源后普通应用恢复原始链接，聚合应用仍可通过本站切换下载源。');
     } catch (Throwable $e) {
         redirectAfterPost($target, '设置保存失败，请检查 PHP OpenSSL 扩展及数据库权限。', 'danger');
     }

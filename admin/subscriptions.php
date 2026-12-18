@@ -19,20 +19,24 @@ function xgps_id($s) {
     if (!is_string($s) && !is_int($s)) return 0;
     return filter_var($s, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]) ?: 0;
 }
+const XGPS_PAGE_SIZES = [20,50,100,150,200];
 function xgps_view(array $input) {
     $state = xgps_scalar($input, 'state');
     $search = xgps_scalar($input, 'q');
+    $size = xgps_id($input['per_page'] ?? null);
     return [
+        'tab'=>in_array(xgps_scalar($input,'tab'),['aggregate','issues','history','multi'],true)?xgps_scalar($input,'tab'):'',
         'src'=>xgps_id($input['src'] ?? null),
         'state'=>in_array($state, ['pending','subscribed','excluded'], true) ? $state : '',
         'q'=>strlen($search) <= 400 ? $search : '',
         'page'=>max(1, min(1000000, xgps_id($input['page'] ?? null))),
+        'per_page'=>in_array($size,XGPS_PAGE_SIZES,true) ? $size : XGPS_PAGE_SIZES[0],
     ];
 }
 function xgps_link(array $view, array $overrides = []) {
     $v = array_replace($view, $overrides);
     $params = [];
-    foreach (['src','state','q','page'] as $k) {
+    foreach (['src','state','q','page','tab','per_page'] as $k) {
         if (isset($v[$k]) && $v[$k] !== '' && !($k === 'src' && !$v[$k]) && !($k === 'page' && (int)$v[$k] === 1)) $params[$k]=$v[$k];
     }
     return 'subscriptions.php' . ($params ? '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986) : '');
@@ -50,6 +54,13 @@ function xgps_price_options(array $labels, string $selected) {
         echo '<option value="',xgps_h($value),'"',($selected===$value?' selected':''),'>',xgps_h($label),'</option>';
     }
 }
+function xgps_page_size(array $view):void { ?>
+<label class="xs-size">每页<select name="per_page" aria-label="每页显示条数">
+<?php foreach(XGPS_PAGE_SIZES as $size): ?>
+<option value="<?=$size?>" <?=$size===$view['per_page']?'selected':''?>><?=$size?> 条</option>
+<?php endforeach; ?>
+</select></label>
+<?php }
 function xgps_selected_ids(int $limit):array {
     $raw = $_POST['ids'] ?? [];
     if (!is_array($raw) || !count($raw) || count($raw)>$limit) throw new XgpsFormException('请先勾选本页需要操作的条目。');
@@ -104,6 +115,8 @@ function xgps_take_remove_ticket(int $sid):array {
     return $t;
 }
 
+require_once __DIR__.'/subscriptions-multi.php';
+require_once __DIR__.'/subscriptions-scan.php';
 $sourcePrices=['free'=>'免费 / 未锁定','paid'=>'付费 / 锁定','upstream'=>'跟随上游（首次未标明时免费）'];
 $itemPrices=['inherit'=>'跟随订阅源','free'=>'免费 / 未锁定','paid'=>'付费 / 锁定'];
 $batchPrices=['price_free'=>'free','price_paid'=>'paid','price_inherit'=>'inherit'];
@@ -116,19 +129,22 @@ if ($post && ($token === '' || !hash_equals($_SESSION['csrf_token'], $token))) {
 }
 $flash = $_SESSION['xgp_subscription_flash'] ?? null;
 unset($_SESSION['xgp_subscription_flash']);
-$sources = []; $source = null; $items = []; $total = 0; $pageSize = 40; $pages = 1;
+$sources = []; $source = null; $items = []; $total = 0; $pageSize = $view['per_page']; $pages = 1;
 $engine = null; $installed = false; $readError = ''; $removePreview=null;
 try {
     $engine = new XgpSubscriptionEngine(Database::getInstance()->getPdo(), defined('DB_PREFIX') ? (string)DB_PREFIX : '');
     $installed = $engine->installed();
     if ($post) {
         $action = xgps_scalar($_POST,'action');
+        if($action==='cdn_preview')xgps_cdn_preview($engine,$installed,$view);
+        if($action==='multi_scan')xgps_scan_request($engine,$installed);
         if ($action === 'enable') {
             if (xgps_scalar($_POST,'confirm_enable') !== '1') throw new XgpsFormException('请先勾选确认，再启用选择性同步。');
             if (!$installed) $engine->install();
             xgps_finish([], 'ok', '选择性同步已启用。添加订阅源后，先选择需要同步的 App。');
         }
         if (!$installed) throw new XgpsFormException('请先启用选择性同步。');
+        if(strpos($action,'multi_')===0)xgps_multi_post($engine,$action,$view);
         if ($action==='settings' || $action==='price_one' || isset($batchPrices[$action])) {
             $rev=xgps_revision($_POST['expectedRevision'] ?? null);
             xgps_check_source($engine,$view['src'],$rev,xgps_scalar($_POST,'expectedUrlHash'));
@@ -143,13 +159,13 @@ try {
             if ($action === 'add') {
                 $url = xgps_scalar($_POST,'url');
                 if (strlen($url) > 2048 || !filter_var($url,FILTER_VALIDATE_URL) || strtolower((string)parse_url($url,PHP_URL_SCHEME)) !== 'https') throw new XgpsFormException('请输入可公开访问的 HTTPS 软件源 JSON 地址。');
-                $id = $engine->addSource($name, $url, $policy, $pricing);
-                xgps_finish(['src'=>$id], 'ok', '源已添加，首次发现的 App 已进入待选择列表，尚未导入。');
+                $id = $engine->addSource($name, $url, $policy, $pricing,xgps_multi_options(),xgps_cdn_options());
+                xgps_finish(['src'=>$id,'per_page'=>$pageSize], 'ok', '源已添加，首次发现的 App 已进入待选择列表，尚未导入。');
             }
             if (!$view['src']) throw new XgpsFormException('请先选择订阅源。');
             $enabled = xgps_scalar($_POST,'enabled');
             if (!in_array($enabled,['0','1'],true)) throw new XgpsFormException('源运行状态无效。');
-            $engine->updateSource($view['src'], $name, $policy, $enabled === '1', $pricing, $rev);
+            $engine->updateSource($view['src'], $name, $policy, $enabled === '1', $pricing, $rev,xgps_multi_options(),xgps_cdn_options());
             xgps_finish($view, 'ok', '订阅源设置已保存。已有订阅和已入库应用的收费状态未改变。');
         }
         if (!$view['src']) throw new XgpsFormException('请先选择订阅源。');
@@ -203,15 +219,23 @@ try {
             }
             if ($ticket['counts']!==$counts) throw new XgpsFormException('目录或订阅数量已变化，未删除。请重新查看删除影响。');
             $result=$engine->removeSource($sid,$rev);
-            xgps_finish([], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；所有本地应用均保留。');
+            xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；所有本地应用均保留。');
         }
         if ($action === 'refresh') {
             $result = $engine->refresh($view['src']);
+            if($engine->multiSettings()['enabled']){
+                $run=$engine->runMulti([],false,false);
+                xgps_finish($view,'ok','目录已更新，新发现 '.$result['discovered'].' 项。'.xgps_summary($run).'需要检测的新链接交由同步任务分批验证。');
+            }
             xgps_finish($view, !empty($result['conflicts']) ? 'note':'ok', '已同步。新发现 ' . (int)($result['discovered'] ?? 0) . ' 项。' . xgps_summary($result));
         }
         if (in_array($action, ['subscribe','exclude'], true)) {
             $ids = xgps_selected_ids($pageSize);
             $result = $engine->setItems($view['src'], $ids, $action === 'subscribe' ? 'subscribed':'excluded');
+            if($action==='subscribe' && $engine->multiSettings()['enabled']){
+                $result=$engine->runMulti($ids,false,false);
+                xgps_finish($view,'ok','已提交订阅。'.xgps_summary($result).'开启检测的地址通过验证后才会入库。');
+            }
             $label = $action === 'subscribe' ? '已提交勾选项的订阅。' : '已设为不订阅；已入库的本地应用不会被删除。';
             xgps_finish($view, !empty($result['conflicts'])?'note':'ok', $label . xgps_summary($result));
         }
@@ -219,9 +243,16 @@ try {
     }
     if ($installed) {
         $sources = $engine->sources();
+        $mc=$engine->multiSettings();
+        $ms=$engine->multiSources();
+        if($view['tab']==='aggregate'||$view['tab']==='issues'||$view['tab']==='multi')$catalog=$engine->multiCatalog();
+        if($view['tab']==='history')$history=$engine->multiHistory($view['page'],$pageSize);
+        if(!$view['tab']){
         if (!$view['src'] && $sources) $view['src']=(int)$sources[0]['id'];
         foreach ($sources as $row) if ((int)$row['id'] === $view['src']) { $source = $row; break; }
         if ($source) {
+            $sourceStats=$engine->multiCounts($view['src']);
+            $sourceCdn=$engine->sourceCdn($view['src']);
             $ticket=$_SESSION['xgp_sub_remove_ticket'] ?? null;
             if (is_array($ticket) && $ticket['sid']===$view['src']) {
                 if ($ticket['expires']<=time() || xgps_revision($source['revision'] ?? null)!==$ticket['revision'] ||
@@ -238,6 +269,7 @@ try {
             }
             $items=$list['rows'];
         } elseif ($view['src']) $readError='未找到此订阅源，请从源列表重新选择。';
+        }
     }
 } catch (Throwable $e) {
     $known=$e instanceof XgpsFormException || $e instanceof XgpSubscriptionException;
@@ -251,10 +283,49 @@ renderHeader('订阅源管理', 'subscriptions');
 ?>
 <style>
 .xs-wrap{max-width:1250px;margin:auto;color:#202d40}.xs-wrap *{box-sizing:border-box}.xs-wrap h3,.xs-wrap p{margin:0}.xs-wrap h3{font-size:17px;line-height:1.45;color:#14253e}.xs-panel{background:white;border:1px solid #e1e6ed;border-radius:14px;padding:20px;margin:0 0 16px;box-shadow:0 2px 8px rgba(20,34,58,.04)}.xs-muted{font-size:13px;line-height:1.65;color:#56677e}.xs-head,.xs-row,.xs-tools,.xs-filters,.xs-pages,.xs-tags{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.xs-head,.xs-pages{justify-content:space-between}.xs-head{margin-bottom:12px}.xs-tag{display:inline-block;white-space:nowrap;font-size:12px;border-radius:14px;padding:2px 9px;border:1px solid #dee5ee;background:#f4f6f9;color:#47566a}.xs-tag.live,.xs-tag.subscribed{background:#e7f5ee;color:#1c6945;border-color:#c5e4d1}.xs-tag.pending{background:#fdf4df;color:#84560d;border-color:#f0dfb2}.xs-tag.excluded{background:#f1f3f6;color:#5b6676}.xs-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}.xs-form .wide{grid-column:1/-1}.xs-field{display:grid;gap:5px;font-size:13px;font-weight:600}.xs-wrap input:not([type=checkbox]):not([type=hidden]),.xs-wrap select{min-height:39px;width:100%;padding:7px 11px;color:#202d40;background:#fff;border:1px solid #cbd5e0;border-radius:7px;font:inherit}.xs-wrap .btn,.xs-wrap .xs-link{min-height:36px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer}.xs-wrap .btn:disabled{opacity:.5;cursor:not-allowed}.xs-link{color:#185aa1}.xs-source-list{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.xs-source-list a{display:inline-flex;align-items:center;gap:6px;background:#f5f7fa;border:1px solid #d7e1ed;border-radius:8px;padding:6px 10px;color:#243953;text-decoration:none;overflow-wrap:anywhere}.xs-source-list a[aria-current]{background:#eaf1ff;border-color:#799cda;color:#164989;font-weight:600}.xs-wrap details>summary{cursor:pointer;font-weight:600;color:#21466a}.xs-wrap details>summary::marker{color:#7386a0}.xs-flash{padding:12px 16px;background:#e8f5ee;color:#21573c;border-radius:9px;margin-bottom:16px;overflow-wrap:anywhere}.xs-flash.error{background:#fceceb;color:#8b2b25}.xs-flash.note{background:#fff3d7;color:#774c12}.xs-filters{margin:16px 0;align-items:flex-end}.xs-filters .xs-field:first-of-type{flex:1;min-width:180px}.xs-tools{padding:12px 0}.xs-tablebox{overflow-x:auto;border:1px solid #e5eaf0;border-radius:9px}.xs-wrap table{width:100%;border-collapse:collapse;font-size:13px}.xs-wrap th,.xs-wrap td{text-align:left;padding:10px 12px;border-bottom:1px solid #e6ebf0;vertical-align:middle}.xs-wrap th{color:#465b75;background:#f7f9fc;white-space:nowrap}.xs-appname,.xs-bundle,.xs-url,.xs-issue{overflow-wrap:anywhere}.xs-appname{font-weight:600}.xs-bundle{display:block;color:#66768c;font-size:12px}.xs-issue{display:block;font-size:12px;color:#82530a}.xs-check{width:16px;height:16px;vertical-align:middle;cursor:pointer}.xs-pages{padding-top:12px}.xs-empty{text-align:center;color:#5c7189;padding:23px}.xs-wrap .xs-enable{display:flex;gap:8px;align-items:flex-start;margin:14px 0}.xs-divider{margin:15px 0;border:0;border-top:1px solid #e6ebf0}.xs-wrap :is(a,button,summary,input,select):focus-visible{outline:2px solid #236dad;outline-offset:2px}@media(max-width:700px){.xs-panel{padding:14px}.xs-form{grid-template-columns:1fr}.xs-tools{gap:7px}.xs-wrap th,.xs-wrap td{padding:9px 7px}.xs-tablebox table{min-width:500px}.xs-head{align-items:flex-start}}
+.xs-wrap .xs-size{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;color:#53647b;font-size:13px;font-weight:500;margin:0}
+.xs-wrap .xs-size select{width:auto;min-width:88px;cursor:pointer;flex:none}
+.xs-wrap .xs-searchline{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.xs-wrap .xs-searchline input[type=search]{min-width:140px;flex:1}
+.xs-searchline .btn{flex:none}
+.xs-wrap .xm-cdn{border:1px solid #e0e8f2;background:#f8fafd;padding:10px 14px 14px;border-radius:10px;display:grid;gap:6px}
+.xs-wrap .xm-cdn [hidden]{display:none!important}
+.xs-wrap .xm-cdn .xm-check{font-weight:600}
+.xs-wrap .xm-cdn input:disabled{opacity:.6;cursor:not-allowed}
+
+@media(max-width:560px){.xs-wrap .xs-searchline input[type=search]{flex-basis:70%}.xs-wrap .xs-searchline .xs-size{margin-left:auto}}
 </style>
 <style>.xs-wrap .xs-danger{color:#9b2624;border:1px solid #cb8987;background:#fff}.xs-wrap .xs-confirm{color:#fff;border:1px solid #982e2b;background:#982e2b}.xs-wrap .xs-confirmbox{border:2px solid #dbc1bc;background:#fffaf9;scroll-margin-top:1em}.xs-wrap .xs-confirmbox p{margin:8px 0}.xs-wrap .xs-action-title{font-size:15px;margin:12px 0 4px}</style>
 <style>
 .xs-rate{display:flex;align-items:center;gap:6px;margin:0 0 4px}
+.xs-source-card{--xs-inset:20px;position:relative}
+.xs-source-title{display:flex;align-items:center;gap:9px;min-height:38px;flex-wrap:wrap;padding-right:130px}
+.xs-source-card .xs-source-list{margin:15px 0 0}
+.xs-source-card .xs-empty-source{margin-top:10px}
+.xs-wrap .xs-add-source>summary{position:absolute;top:var(--xs-inset);right:var(--xs-inset);display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;scroll-margin-top:80px;padding:7px 14px;border-radius:9px;border:1px solid #1460dc;background:#1460dc;color:#fff;line-height:1.4;font-size:14px;list-style:none;box-shadow:0 2px 4px #1655bd18}
+.xs-add-source>summary::-webkit-details-marker{display:none}
+.xs-wrap .xs-add-source>summary:hover{background:#114eb6}
+.xs-wrap .xs-add-source[open]>summary{background:#f4f7fc;border-color:#d3deed;color:#245187;box-shadow:none}
+.xs-add-source summary svg{flex:none}
+.xs-add-source[open] summary svg{transform:rotate(45deg)}
+.xs-add-source:not([open]) .xs-add-close,.xs-add-source[open] .xs-add-open{display:none}
+.xs-add-body{margin-top:17px;padding:18px;border:1px solid #dce6f4;border-radius:12px;background:#f8faff}
+.xs-add-body .xs-add-actions{display:flex;gap:12px;align-items:center;border-top:1px solid #dfe7f1;padding-top:15px;margin-top:2px;justify-content:flex-end}
+.xs-add-body .xs-add-actions .btn-primary{background:#1460dc;color:white;border:1px solid #1460dc;box-shadow:none}
+.xs-add-body .xs-add-actions .btn-primary:hover{background:#114eb6}
+.xs-add-actions button[hidden]{display:none}
+.xs-add-body .xs-add-caption{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap}
+.xs-add-body .xs-add-caption strong{font-size:15px;color:#143660}
+.xs-add-body .xs-add-tips{border-left:3px solid #a5c7f7;padding:1px 0 1px 11px}
+@media(max-width:700px){
+ .xs-source-card{--xs-inset:14px}
+ .xs-source-title{gap:6px;padding-right:110px}
+ .xs-wrap .xs-source-title h3{font-size:16px}
+ .xs-source-title .xs-tag{font-size:12px;padding:2px 6px}
+ .xs-wrap .xs-add-source>summary{font-size:13px;gap:5px;padding:8px 10px}
+ .xs-add-body{margin-top:14px;padding:14px 0 0;border:0;border-radius:0;border-top:1px solid #dfe7f1;background:transparent}
+ .xs-add-actions .btn-primary{flex:1}
+}
 .xs-rate .btn{white-space:nowrap}
 .xs-rate select{min-width:138px;min-height:36px;padding:6px 8px}
 .xs-rate-cell{width:245px}
@@ -285,20 +356,27 @@ renderHeader('订阅源管理', 'subscriptions');
 <p>添加外部软件源，只让选中的 App 进入本地应用库，并跟随上游更新。</p>
 <p class="xs-muted">启用后，新模块接管原同步脚本：旧的全量导入不再运行，已入库的应用保留。请重新添加需要跟踪的源并选择应用。仅打开此页面不会启用或写入数据。</p>
 <form method="post" action="subscriptions.php"><?php xgps_form_fields('enable',[]); ?><label class="xs-enable"><input class="xs-check" type="checkbox" name="confirm_enable" value="1" required>我已了解，启用选择性同步并保留本地应用。</label><button type="submit" class="btn btn-primary">启用订阅源管理</button></form></section>
-<?php elseif($installed): ?>
-<section class="xs-panel">
-<div class="xs-head"><h3>我的订阅源</h3><span class="xs-tag"><?= count($sources) ?> 个源</span></div>
-<?php if($sources): ?><nav class="xs-source-list" aria-label="选择订阅源"><?php foreach($sources as $s): ?><a href="<?=xgps_h(xgps_link(['src'=>(int)$s['id']]))?>" <?= (int)$s['id']===$view['src']?'aria-current="page"':'' ?>><?=xgps_h($s['name'])?><?php if(!(int)$s['enabled']): ?> · 已暂停<?php endif; ?></a><?php endforeach; ?></nav><?php else: ?><p class="xs-muted">还没有订阅源。添加第一个源后，可以先查看目录，再决定要订阅哪些 App。</p><?php endif; ?>
-<hr class="xs-divider">
-<details <?= !$sources?'open':'' ?>><summary>添加订阅源</summary>
+<?php elseif($installed && $readError===''): ?>
+<?php xgps_multi_nav($view,$mc);
+if(in_array($view['tab'],['','aggregate','issues'],true))xgps_scan_panel($view,$mc,$ms);
+if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
+<section class="xs-panel xs-source-card">
+<div class="xs-source-title"><h3>我的订阅源</h3><span class="xs-tag"><?= count($sources) ?> 个源</span></div>
+<?php if($sources): ?><nav class="xs-source-list" aria-label="选择订阅源"><?php foreach($sources as $s): ?><a href="<?=xgps_h(xgps_link(['src'=>(int)$s['id'],'per_page'=>$pageSize]))?>" <?= (int)$s['id']===$view['src']?'aria-current="page"':'' ?>><?=xgps_h($s['name'])?><?php if(!(int)$s['enabled']): ?> · 已暂停<?php endif; ?></a><?php endforeach; ?></nav><?php else: ?><p class="xs-muted xs-empty-source">还没有订阅源。添加第一个源后，可以先查看目录，再决定要订阅哪些 App。</p><?php endif; ?>
+<details class="xs-add-source" id="xs-add-source" <?= !$sources?'open':'' ?>>
+<summary><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="xs-add-open">添加订阅源</span><span class="xs-add-close">收起表单</span></summary>
+<div class="xs-add-body">
+<div class="xs-add-caption"><strong>添加订阅源</strong><span class="xs-muted">首次只读取目录，不会直接导入应用。</span></div>
 <form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('add',$view); ?>
 <label class="xs-field">源名称<input name="name" maxlength="60" required placeholder="例如：工具精选"></label>
+<label class="xs-field">订阅地址<input type="url" name="url" maxlength="2048" required placeholder="https://example.com/appstore/" spellcheck="false"></label>
 <label class="xs-field">以后新出现的 App<select name="policy"><option value="pending">待我选择（不入库）</option><option value="auto">自动订阅并入库</option></select></label>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,'free'); ?></select></label>
-<label class="xs-field">订阅地址<input type="url" name="url" maxlength="2048" required placeholder="https://example.com/appstore/" spellcheck="false"></label>
-<p class="xs-muted wide">首次读取只建立目录，不会导入任何 App。新增策略只影响以后第一次出现的条目；明确“不订阅”的 App 不会被自动加回。</p>
-<p class="xs-muted wide">没有 Bundle ID 的应用按源内编号或唯一名称跟踪。不同源的同名应用分别订阅；同一源内无法区分的重复项会跳过。</p>
-<div><button type="submit" class="btn btn-primary">读取并添加源</button></div></form></details>
+<?php xgps_multi_fields(['probe'=>0,'priority'=>50,'enabled'=>1],$mc); ?>
+<?php xgps_cdn_fields(null,[]); ?>
+<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有 Bundle ID 时按源内编号或唯一名称跟踪，同一源内无法区分的重复项会跳过。</div>
+<div class="xs-add-actions wide"><button type="button" class="btn btn-secondary" data-collapse-source hidden>收起</button><button type="submit" class="btn btn-primary">读取并添加源</button></div>
+</form></div></details>
 </section>
 <?php if($source): ?>
 <section class="xs-panel">
@@ -306,14 +384,18 @@ renderHeader('订阅源管理', 'subscriptions');
 <span class="xs-tag <?= (int)$source['enabled']?'live':'' ?>"><?= (int)$source['enabled']?'已启用':'已暂停' ?></span><span class="xs-tag">新增：<?= $source['policy']==='auto'?'自动订阅':'待选择' ?></span>
 <span class="xs-tag">新应用：<?=xgps_h(['free'=>'免费','paid'=>'付费','upstream'=>'跟随上游'][$source['pricing']])?></span></div></div>
 <div class="xs-head"><p class="xs-muted">最近同步：<?= !empty($source['last_sync'])? xgps_h(date('Y-m-d H:i:s',(int)$source['last_sync'])):'尚无记录' ?></p>
-<form method="post" action="subscriptions.php"><?php xgps_form_fields('refresh',$view); ?><button class="btn btn-secondary" type="submit" <?= (int)$source['enabled']?'':'disabled' ?>>立即同步此源</button></form></div>
+<div class="xs-row"><?php xgps_scan_source($ms[$view['src']],$mc); ?>
+<form method="post" action="subscriptions.php"><?php xgps_form_fields('refresh',$view); ?><button class="btn btn-secondary" type="submit" <?= (int)$source['enabled']?'':'disabled' ?>>立即同步此源</button></form></div></div>
 <?php if(!empty($source['last_error'])): ?><p class="xs-issue">最近同步提示：<?=xgps_h($source['last_error'])?></p><?php endif; ?>
-<details><summary>订阅源设置</summary><form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('settings',$view); xgps_binding_fields($source); ?>
+<?php $mSource=$ms[$view['src']];xgps_multi_status($mSource,$mc,$sourceStats); ?>
+<details id="source-settings" <?=xgps_scalar($_GET,'edit')==='1'?'open':''?>><summary>订阅源设置</summary><form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('settings',$view); xgps_binding_fields($source); ?>
 <label class="xs-field">源名称<input name="name" maxlength="60" required value="<?=xgps_h($source['name'])?>"></label>
 <label class="xs-field">以后新出现的 App<select name="policy"><option value="pending" <?= $source['policy']==='pending'?'selected':'' ?>>待我选择（不入库）</option><option value="auto" <?= $source['policy']==='auto'?'selected':'' ?>>自动订阅并入库</option></select></label>
 <label class="xs-field">运行状态<select name="enabled"><option value="1" <?= (int)$source['enabled']?'selected':'' ?>>参与定时同步</option><option value="0" <?= (int)$source['enabled']?'':'selected' ?>>暂停此源</option></select></label>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,$source['pricing']); ?></select></label>
-<p class="xs-muted wide">只影响新入库且未单独设置的 App，不改已入库应用。选择跟随上游时，首次未标明收费的按免费入库，后续未标明时保留原状态。</p>
+<?php xgps_multi_fields($mSource,$mc); ?>
+<?php xgps_cdn_fields((string)$source['url'],$sourceCdn); ?>
+<p class="xs-muted wide">收费策略只影响新入库且未单独设置的 App，不改已入库应用。选择跟随上游时，首次未标明收费的按免费入库，后续未标明时保留原状态。</p>
 <div class="wide"><button type="submit" class="btn btn-primary">保存订阅源设置</button></div></form>
 <hr class="xs-divider">
 <?php if(xgps_revision($source['revision'] ?? null)!==null && method_exists($engine,'changeSourceUrl') && method_exists($engine,'removeSource')): ?>
@@ -345,7 +427,8 @@ renderHeader('订阅源管理', 'subscriptions');
 <label class="xs-field">查找 App<input type="search" name="q" maxlength="100" value="<?=xgps_h($view['q'])?>" placeholder="名称或 Bundle ID"></label>
 <label class="xs-field">订阅状态<select name="state"><option value="">全部状态</option><?php foreach($stateLabels as $key=>$label): ?><option value="<?=xgps_h($key)?>" <?= $view['state']===$key?'selected':'' ?>><?=xgps_h($label)?></option><?php endforeach; ?></select></label>
 <button class="btn btn-secondary" type="submit">筛选</button>
-<?php if($view['q']!=='' || $view['state']!==''): ?><a class="xs-link" href="<?=xgps_h(xgps_link(['src'=>$view['src']]))?>">清除筛选</a><?php endif; ?></form>
+<?php if($view['q']!=='' || $view['state']!==''): ?><a class="xs-link" href="<?=xgps_h(xgps_link(['src'=>$view['src'],'per_page'=>$pageSize]))?>">清除筛选</a><?php endif; ?>
+<?php xgps_page_size($view); ?></form>
 <?php if(!$items): ?><p class="xs-empty">当前条件下没有 App。</p><?php else: ?>
 <form method="post" action="subscriptions.php" id="xs-items-form"><?php xgps_form_fields('',$view); xgps_binding_fields($source); ?>
 <div class="xs-tools"><span class="xs-muted" id="xs-selected-count" aria-live="polite">勾选本页条目后操作</span>
@@ -391,10 +474,68 @@ else echo xgps_h($item['bundle']);
 <?php if($view['page']>1): ?><a class="xs-link" href="<?=xgps_h(xgps_link($view,['page'=>$view['page']-1]))?>">上一页</a><?php endif; ?>
 <?php if($view['page']<$pages): ?><a class="xs-link" href="<?=xgps_h(xgps_link($view,['page'=>$view['page']+1]))?>">下一页</a><?php endif; ?></div></div>
 </section>
-<?php endif; endif; ?>
+<?php endif; endif; endif; ?>
 </div>
 <script>
 (function(){
+    // Local UI hint only. Every save is validated again against the real source in PHP.
+    function githubFile(value){
+        var match=/^https:\/\/(raw\.githubusercontent\.com|github\.com|cdn\.jsdelivr\.net)\/([^\s?#\\]+)$/i.exec(value);
+        if(!match||value.length>2048)return false;
+        try{if(/(?:gh[pousr]_|github_pat_)/i.test(decodeURIComponent(value)))return false;}catch(e){return false;}
+        var host=match[1].toLowerCase(), p=match[2].split('/'), owner,repo,ref;
+        if(p.length<4)return false;
+        if(host==='cdn.jsdelivr.net'){
+            if(p.shift()!=='gh')return false;
+            owner=p.shift();
+            var spec=p.shift().split('@');
+            if(spec.length!==2)return false;
+            repo=spec[0];ref=spec[1];
+        }else{
+            owner=p.shift();repo=p.shift();
+            if(host==='github.com'){
+                var route=p.shift();
+                if(route==='releases'){
+                    if(p.length!==3||!(p[0]==='download'||(p[0]==='latest'&&p[1]==='download'))||!/^.+\.json$/i.test(p[2]))return false;
+                    p.shift();
+                }else if(!['raw','blob'].includes(route))return false;
+            }
+            ref=p.shift();
+            if(route!=='releases'&&ref==='refs'){
+                if(!['heads','tags'].includes(p.shift()))return false;
+                ref=p.shift();
+            }
+        }
+        if(!p.length||!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(owner)||owner.includes('--')
+             ||!/^[a-z0-9_.-]{1,100}$/i.test(repo)||repo==='.'||repo==='..'
+             ||!/^[a-z0-9_][a-z0-9_.-]{0,254}$/i.test(ref)||ref.includes('..')||ref.endsWith('.'))return false;
+        return p.every(function(part){
+            try{
+                var n=decodeURIComponent(part);
+                return n!=='.'&&n!=='..'&&/^[\p{L}\p{M}\p{N}._~() +\[\]-]+$/u.test(n);
+            }catch(e){return false;}
+        });
+    }
+    <?php xgps_cdn_script(); ?>
+    var addition=document.getElementById('xs-add-source');
+    if(addition){
+        var collapse=addition.querySelector('[data-collapse-source]');
+        collapse.hidden=false;
+        collapse.addEventListener('click',function(){
+            addition.open=false;
+            var trigger=addition.querySelector('summary');
+            trigger.focus({preventScroll:true});
+            trigger.scrollIntoView({block:'nearest'});
+        });
+    }
+    document.querySelectorAll('.xs-size-submit').forEach(function(el){el.style.display='none';});
+    document.querySelectorAll('.xs-wrap select[name=per_page]').forEach(function(select){
+        select.addEventListener('change',function(){
+            var form=select.form;
+            if(form.requestSubmit)form.requestSubmit();
+            else form.querySelector('button[type=submit]').click();
+        });
+    });
     var form=document.getElementById('xs-items-form'); if(!form)return;
     var all=document.getElementById('xs-all'), boxes=Array.from(document.querySelectorAll('.xs-item')), status=document.getElementById('xs-selected-count'), buttons=form.querySelectorAll('button[type=submit]');
     all.hidden=false;all.nextElementSibling.hidden=false;

@@ -28,6 +28,23 @@ final class XgpAppWriter {
         $this->rows[$id]=$r; $this->byName[$r['name']][$id]=true;
         foreach ($r['markers']['ids'] as $k=>$v) $this->byBundle[$k][$id]=true;
     }
+    /** Fresh multi-source imports never claim a manually maintained row. */
+    public function createSelected(array $a,string $lock,bool $independent):int {
+        $bundle=strtolower($a['bundle_id']);$f=$a['fields'];
+        if(!$independent && (isset($this->byBundle[$bundle]) || isset($this->byName[$f['name']])))return 0;
+        if($bundle!==''){
+            $intro=$this->mergeKeywords('', $bundle, $a['intro']??'', $a['source_url']??'');
+            if(!isset($intro['value']))return 0;
+            $f['keywords']=$intro['value'];
+        }else $f['keywords']=trim(($a['intro']??'')."\n\n".$f['keywords']);
+        if(strlen($f['keywords'])>65535)return 0;
+        $f+=['pid'=>0,'weigh'=>0,'createtime'=>time(),'updatetime'=>$a['release_ts'],'type'=>$a['local_type']??'default','bt2b'=>$lock,'status'=>'normal'];
+        $keys=['name','nickname','bt1a','bt1b','bt2a','bt2b','flag','image','keywords','weigh','createtime','updatetime','type','pid','status'];
+        $this->pdo->prepare('INSERT INTO '.$this->table.' ('.implode(',',$keys).') VALUES ('.implode(',',array_fill(0,count($keys),'?')).')')->execute(array_map(static function($k)use($f){return $f[$k];},$keys));
+        $id=(int)$this->pdo->lastInsertId();
+        $this->indexRow(['id'=>$id]+$f);
+        return $id;
+    }
     public function apply(array $app,?int $mapped,array &$owners,int $itemId,string $initialLock='0'):array {
         if(!in_array($initialLock,['0','1'],true))throw new InvalidArgumentException('Invalid initial lock');
         $bundle=strtolower($app['bundle_id']); $f=$app['fields'];

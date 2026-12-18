@@ -140,6 +140,30 @@ function alt_nh_main(array $args): int
             if($info['conflicts'])$errors++;
         }catch(Throwable $err){$reports[]=['source_id'=>(int)$s['id'],'error'=>true]; $errors++;}
     }
+    // Aggregate once after all sources. Preview never performs health requests or writes.
+    if(!$preview && $subscriptions->multiSettings()['enabled']){
+        $aggregate=$subscriptions->runMulti();
+        $reports[]=['mode'=>'multi']+$aggregate;
+        $subscriptions->multiNotify($aggregate,$errors,static function($recipient,$subject,$body,?array $stats=null){
+            require_once dirname(__DIR__).'/includes/xgp-mail.php';
+            $db=Database::getInstance();
+            if(!xgpMailEnabled($db))throw new RuntimeException('Mail not enabled');
+            // A presentation failure must not suppress the original text alert.
+            // Submit to SMTP once, never retry an uncertain delivery as plain text.
+            $html=null;
+            if($stats!==null){
+                try{
+                    require_once dirname(__DIR__).'/includes/xgp-mail-digest.php';
+                    $message=xgpMailDigest(xgpMailBrand($db),$stats);
+                    $subject=$message['subject'];
+                    $body=$message['body'];
+                    $html=$message['html'];
+                }catch(Throwable $e){ /* use the original subject and counts */ }
+            }
+            xgpSmtpSend(xgpMailSettings($db),$recipient,$subject,$body,$html);
+        });
+        if($aggregate['conflicts'])$errors++;
+    }
     if($verbose||$preview)alt_nh_emit(['mode'=>$preview?'managed_selection_preview_no_fetch':'managed','sources'=>$reports]);
     if($errors){
         file_put_contents('php://stderr',"ALT_SYNC_PARTIAL: Some subscribed sources could not be applied. See subscription management for source details.\n");

@@ -26,6 +26,7 @@ function xgpFeedHost(string $url): string {
         || preg_match('~(?:^|\.)(?:local|localhost|internal|home|lan)$~', $host)) throw new RuntimeException('源需要使用公网 HTTPS 域名。');
     return $host;
 }
+if(!function_exists('xgpFetchFeed')){
 function xgpFetchFeed(string $url): array {
     if (!extension_loaded('curl')) throw new RuntimeException('PHP 缺少 cURL 扩展。');
     $deadline = microtime(true) + 28;
@@ -67,4 +68,5 @@ function xgpFetchFeed(string $url): array {
         return $doc;
     }
     throw new RuntimeException('无法获取源。');
+}
 }
