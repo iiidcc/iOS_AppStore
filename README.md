@@ -4,9 +4,9 @@
 
 [**⬇ 下载最新版完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [SHA-256 校验文件](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip.sha256) · [更新说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
 
-**v1.0.9** · 同一应用可关联多个来源，按版本或优先级选源。新增跨页检测、原下载地址恢复上架、GitHub 下载 CDN 预览和管理员异常简报。[查看本版更新与升级步骤](https://github.com/iiidcc/ios-source-manager/releases/tag/v1.0.9)
+**v1.0.10** · 首页公告支持可视化编辑和手写 HTML。三段文案、底部提示与六种联系方式都可以单独开关，编辑时可预览手机和桌面效果。[查看更新说明与升级清单](https://github.com/iiidcc/ios-source-manager/releases/tag/v1.0.10)
 
-[宝塔安装](#宝塔安装) · [旧站升级](#旧站升级) · [订阅源管理](#订阅源管理) · [下载 CDN](#下载-cdn)
+[宝塔安装](#宝塔安装) · [旧站升级](#旧站升级) · [首页公告](#首页公告) · [订阅源管理](#订阅源管理) · [下载 CDN](#下载-cdn)
 
 | 首页与卡密激活 | 应用中心 | 订阅源管理 |
 | :---: | :---: | :---: |
@@ -75,12 +75,32 @@
 
 ## 旧站升级
 
-从 **v1.0.8** 升级时，**无需重装，不要重新导入 `install.sql`**。
+### 从 v1.0.9 升级到 v1.0.10
+
+备份站点文件和数据库，将完整安装包解压到临时目录。先添加下列 6 个文件，再更新 4 个同名文件。无需重装、导入 SQL 或调整计划任务。保留原站的 `config.php`、`install.lock`、`uploads/` 和自定义配置。若改过下列文件，请先[对照差异](https://github.com/iiidcc/ios-source-manager/compare/v1.0.9...v1.0.10)合并。
+
+- 新增：`includes/xgp-announcement.php`、`assets/css/announcement.css`、`assets/js/announcement.js`、`admin/assets/css/notice-editor.css`、`admin/assets/js/notice-editor.js`、`admin/notice-editor.php`。
+- 更新：`index.php`、`app.php`、`admin/site_settings.php`、`version.txt`。
+
+刷新后台「网站设置 → 首页公告」，核对原公告和首页弹窗开关。应用中心卡片及详情不再展示简介中独立的「上游项目：…」行，后台原始数据和客户端订阅不变。
+
+### 从 v1.0.8 升级
+
+请先完成以下 v1.0.8 → v1.0.9 的更新，再按上方清单升级到 v1.0.10。**无需重装，不要重新导入 `install.sql`**。
 
 1. 备份站点文件和数据库。暂停订阅计划任务，等正在运行的同步结束后，将新版完整包解压到临时目录。
-2. 按[本版升级清单](https://github.com/iiidcc/ios-source-manager/releases/tag/v1.0.9)或[版本差异](https://github.com/iiidcc/ios-source-manager/compare/v1.0.8...v1.0.9)一起更新 `admin/`、`alt-sync/`、`includes/` 中新增和修改的程序文件，以及根目录的 `appstore.php`、`version.txt`。保留原站 `config.php`、`install.lock`、`uploads/`、自定义内容和已修改的 `alt-sync/sync-config.php`。不要用整目录替换的方式清空旧文件。
+2. 按[v1.0.9 升级清单](https://github.com/iiidcc/ios-source-manager/releases/tag/v1.0.9)或[版本差异](https://github.com/iiidcc/ios-source-manager/compare/v1.0.8...v1.0.9)一起更新 `admin/`、`alt-sync/`、`includes/` 中新增和修改的程序文件，以及根目录的 `appstore.php`、`version.txt`。保留原站 `config.php`、`install.lock`、`uploads/`、自定义内容和已修改的 `alt-sync/sync-config.php`。不要用整目录替换的方式清空旧文件。
 3. 刷新后台「订阅源管理」，核对原有订阅与应用列表，恢复原计划任务。多源聚合、下载地址检测和下载 CDN 默认关闭。首次保存相关设置时，程序会按需建表，请确保站点数据库账号有建表权限。
 4. 若使用了代码缓存且页面仍显示旧版，刷新 PHP 缓存后重试。若需回退，请先暂停同步，再还原同一备份中的站点文件和数据库。
+
+## 首页公告
+
+打开后台 **网站设置 → 首页公告**。旧站沿用首页弹窗开关和已有 HTML；可视化与手写 HTML 各自保留一份内容，首页只显示当前选中的模式。
+
+1. **选择模式**：选择「可视化」可直接编辑文案和联系方式；「手写 HTML」用于自定义排版，后台只预览静态内容。
+2. **填写文案**：在「公告文案」中设置欢迎语、公告标题和最多三段说明。公告标题留空时沿用前台名称。每段开关同时控制标题和正文，关闭后文字仍保留。前两段默认开启，第三段默认关闭。底部提示单独开关，支持换行，在预览和首页居中显示。
+3. **设置联系方式**：可分别启用微信、QQ、QQ群、Telegram 私信、群组及频道。通用版不预填号码或邀请链接。首次使用时请填写微信号，或关闭默认勾选的「客服微信」。最多三项直接展示，四项及以上分为「联系客服」和「群组与频道」。
+4. **预览并保存**：切换手机或桌面预览，核对文案和联系方式。确认「首页弹窗」已开启，点击「保存公告」。若只想保留草稿而不展示，关闭首页弹窗后保存。
 
 ## 订阅源管理
 

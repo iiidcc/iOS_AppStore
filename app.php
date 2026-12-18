@@ -115,6 +115,15 @@ $nextUrl = $page < $totalPages ? '/app.php?' . http_build_query($filters + ['pag
 $previousUrl = $page > 1 ? '/app.php?' . http_build_query($filters + ['page'=>$page-1]) : '';
 $appstoreUrl = xgpFeedLinkParam($siteSettings);
 
+// Filter only the catalog's copy; keep saved descriptions and client feeds intact.
+function xgpCatalogDescription(string $text): string {
+    if (strpos($text, '上游项目') === false) return $text;
+    $filtered = preg_replace('/(*ANYCRLF)^\h*上游项目\h*[:：][^\r\n]*(?:\R|\z)/mu', '', $text);
+    if ($filtered === null || $filtered === $text) return $text;
+    // A project line between two paragraphs can leave adjacent blank lines.
+    return trim(preg_replace('/(\R)(?:\h*\R){2,}/u', '$1$1', $filtered) ?? $filtered, "\r\n");
+}
+
 function xgpCatalogDate($value, DateTimeZone $zone) {
     $timestamp = is_numeric($value) ? (int)$value : 0;
     if ($timestamp <= 0) return ['label'=>'更新日期未知','full'=>'更新日期未知','iso'=>''];
@@ -2596,8 +2605,9 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
                     $typeName = $appTypes[$typeValue] ?? '其他';
                     $typeIcon = $typeIcons[$typeValue] ?? 'fa-layer-group';
                     $updated = xgpCatalogDate($app['updatetime'] ?? 0, $catalogZone);
-                    $appData = json_encode(['id'=>$app['id'],'name'=>$app['name'],'nickname'=>$app['nickname'],'image'=>$appIcon,'size'=>$appSize,'keywords'=>$app['keywords'],'isPaid'=>$isPaid], JSON_UNESCAPED_UNICODE);
-                    $excerpt = trim(strip_tags((string)($app['keywords'] ?? '')));
+                    $description = xgpCatalogDescription((string)($app['keywords'] ?? ''));
+                    $appData = json_encode(['id'=>$app['id'],'name'=>$app['name'],'nickname'=>$app['nickname'],'image'=>$appIcon,'size'=>$appSize,'keywords'=>$description,'isPaid'=>$isPaid], JSON_UNESCAPED_UNICODE);
+                    $excerpt = trim(strip_tags($description));
                     $excerpt = preg_replace('/^(?:应用简介|【上游应用简介】)\s*/u', '', $excerpt) ?? $excerpt;
                     $parts = preg_split('/\R\s*\R(?=(?:作者[：:]|最低\s*OS[：:]|Bundle\s*ID[：:]|【本地说明与来源】))/u', $excerpt, 2);
                     $excerpt = trim($parts[0] ?? $excerpt);

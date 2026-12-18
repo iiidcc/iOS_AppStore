@@ -27,8 +27,6 @@ if (isset($_POST['action']) && $_POST['action'] === 'save') {
         'frontend_title' => $_POST['frontend_title'] ?? '',
         'icp_number' => $_POST['icp_number'] ?? '',
         'copyright' => $_POST['copyright'] ?? '',
-        'announcement' => $_POST['announcement'] ?? '',
-        'announcement_enabled' => $_POST['announcement_enabled'] ?? '0',
         'show_shortcut_after_activate' => $_POST['show_shortcut_after_activate'] ?? '0'
     ];
     // HTTP、非本站地址和旧表单保存其他设置时，不覆盖原有 UDID 偏好。
@@ -68,18 +66,117 @@ if (isset($_POST['action']) && $_POST['action'] === 'save') {
 
 // 获取设置
 $settings = [];
-$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'announcement', 'announcement_enabled', 'show_shortcut_after_activate', 'udid_enabled', 'udid_organization'];
+$noticePost = ($_POST['action'] ?? '') === 'save_announcement';
+$noticeTab = $noticePost || ($_GET['tab'] ?? '') === 'announcement';
+$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'show_shortcut_after_activate', 'udid_enabled', 'udid_organization'];
+if ($noticeTab) {
+    $noticeKeys = ['announcement', 'announcement_enabled', 'announcement_mode', 'announcement_visual'];
+    array_push($settingNames, 'name', ...$noticeKeys);
+}
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
 $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
 foreach ($rows as $row) {
     $settings[$row['name']] = $row['value'];
 }
 
+if ($noticeTab) {
+    require_once __DIR__ . '/../includes/xgp-announcement.php';
+    require_once __DIR__ . '/../includes/xgp-brand.php';
+    $noticeSite = xgpBrandSetting($settings, ['frontend_title', 'site_title', 'name'], '软件源');
+    // Refuse a stale tab instead of overwriting the other editor's saved draft.
+    $noticeFingerprint = static function (array $values) use ($noticeKeys): string {
+        $state = [];
+        foreach ($noticeKeys as $key) $state[] = $values[$key] ?? null;
+        return hash('sha256', serialize($state));
+    };
+    $noticeRevision = $noticeFingerprint($settings);
+    $noticeMode = xgpNoticeMode($settings);
+    $noticeOn = ($settings['announcement_enabled'] ?? '0') === '1';
+    $noticeHtml = $settings['announcement'] ?? '';
+    $visual = xgpNoticeLoad($settings);
+    $noticeErrors = [];
+    $noticeUrl = 'site_settings.php?tab=announcement';
+    if ($noticePost) {
+        if (!is_string($_POST['csrf_token'] ?? null) || !validateCsrfToken($_POST['csrf_token'])) {
+            redirectAfterPost($noticeUrl, '页面已过期，公告未保存。请刷新后重试。', 'warning');
+        }
+        if (($_POST['notice_complete'] ?? '') !== '1' || !is_array($_POST['visual'] ?? null)
+            || !is_string($_POST['announcement'] ?? null) || !is_string($_POST['notice_revision'] ?? null)
+            || !in_array($_POST['announcement_enabled'] ?? null, ['0', '1'], true)
+            || !in_array($_POST['announcement_mode'] ?? null, ['visual', 'html'], true)) {
+            redirectAfterPost($noticeUrl, '表单不完整，原公告未变更。', 'warning');
+        }
+        $noticeRevision = $_POST['notice_revision'];
+        $noticeMode = $_POST['announcement_mode'];
+        $noticeOn = $_POST['announcement_enabled'] === '1';
+        // An editor tab opened before an upgrade may not have the new fields.
+        $visual = xgpNoticeNormalize($_POST['visual'] + $visual);
+        // Preserve the exact saved HTML when the browser only normalized newlines.
+        if (str_replace(["\r\n", "\r"], "\n", $_POST['announcement']) !== str_replace(["\r\n", "\r"], "\n", $noticeHtml)) {
+            $noticeHtml = $_POST['announcement'];
+        }
+        if ($noticeOn && $noticeMode === 'visual') {
+            $noticeErrors = xgpNoticeErrors($visual);
+        } elseif ($noticeOn && trim($noticeHtml) === '') {
+            $noticeErrors['announcement'] = '请填写要在首页显示的 HTML。';
+        }
+        $json = json_encode($visual, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($json) || strlen($json) > 65535 || strlen($noticeHtml) > 65535 || !preg_match('//u', $noticeHtml)) {
+            $noticeErrors['form'] = '两份公告各限 65,535 字节，请检查内容长度与编码。';
+        }
+        if (!$noticeErrors) {
+            // Both drafts and the active selection must change together.
+            $updates = [
+                'announcement' => $noticeHtml, 'announcement_visual' => $json,
+                'announcement_mode' => $noticeMode, 'announcement_enabled' => $noticeOn ? '1' : '0',
+            ];
+            $started = false;
+            try {
+                $started = $db->beginTransaction();
+                if (!$started) throw new RuntimeException('transaction');
+                $latest = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') .
+                    " WHERE name IN (?, ?, ?, ?) FOR UPDATE", $noticeKeys);
+                if (!hash_equals($noticeFingerprint(array_column($latest, 'value', 'name')), $noticeRevision)) {
+                    $noticeErrors['form'] = '公告已在其他页面修改，本次未覆盖。请先复制需要保留的内容，再重新打开首页公告。';
+                    throw new RuntimeException('stale form');
+                }
+                foreach ($updates as $key => $value) {
+                    $db->query("INSERT INTO " . $db->getTable('config') .
+                        " (name, `group`, title, tip, type, value, content, rule, extend, createtime, updatetime)
+                           VALUES (?, 'system', ?, '', 'string', ?, '', '', '', UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
+                           ON DUPLICATE KEY UPDATE value = VALUES(value), updatetime = VALUES(updatetime)",
+                        [$key, $key, $value]);
+                }
+                if (!$db->commit()) throw new RuntimeException('commit');
+            } catch (Throwable $e) {
+                if ($started) $db->rollback();
+                $noticeErrors['form'] ??= '公告保存失败，请检查数据库后重试。';
+            }
+            if (!$noticeErrors) {
+                logOperation('修改首页公告', $noticeOn ? ($noticeMode === 'visual' ? '可视化公告' : '手写 HTML') : '关闭首页公告');
+                redirectAfterPost($noticeUrl, $noticeOn ? '首页公告已保存' : '内容已保存，首页公告已关闭');
+            }
+        }
+    }
+}
+
 renderHeader('网站设置', 'site_settings');
 ?>
 
+<link rel="stylesheet" href="assets/css/notice-editor.css?v=2">
+<nav class="xn-nav" aria-label="网站设置">
+    <a href="site_settings.php" <?= !$noticeTab ? 'aria-current="page"' : '' ?>>基础设置</a>
+    <a href="site_settings.php?tab=announcement" <?= $noticeTab ? 'aria-current="page"' : '' ?>>首页公告</a>
+</nav>
 <?php echo getPrgMessage(); ?>
 
+<?php
+if ($noticeTab) {
+    require __DIR__ . '/notice-editor.php';
+    renderFooter();
+    return;
+}
+?>
 <div class="panel">
     <div class="panel-header">
         <h2>网站设置</h2>
@@ -158,21 +255,6 @@ renderHeader('网站设置', 'site_settings');
                 </small>
             </div>
 
-            <div class="form-group" style="margin-top: 30px; padding-top: 20px; border-top: 1px solid var(--gray-200);">
-                <label>启用前端公告</label>
-                <label class="switch">
-                    <input type="checkbox" name="announcement_enabled" value="1" <?php echo ($settings['announcement_enabled'] ?? '0') === '1' ? 'checked' : ''; ?>>
-                    <span class="slider"></span>
-                </label>
-                <small style="color: var(--gray-500); display: block; margin-top: 8px;">开启后将在前台首页显示公告弹窗</small>
-            </div>
-            
-            <div class="form-group">
-                <label>公告内容 (支持HTML)</label>
-                <textarea name="announcement" class="form-control" rows="6" placeholder="在此输入公告内容，支持HTML标签"><?php echo htmlspecialchars($settings['announcement'] ?? ''); ?></textarea>
-                <small style="color: var(--gray-500);">支持HTML标签，如 &lt;p&gt;, &lt;a&gt;, &lt;strong&gt; 等</small>
-            </div>
-            
             <div class="form-group" style="margin-top: 30px;">
                 <button type="submit" class="btn btn-primary">保存设置</button>
             </div>
