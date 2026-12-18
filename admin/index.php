@@ -355,8 +355,11 @@ renderHeader('概览', 'index');
                 </div>
                 <div class="form-group">
                     <label>已安装程序版本</label>
-                    <div class="form-control" style="background: var(--gray-50); display: flex; justify-content: space-between; align-items: center;">
-                        <span><?php echo htmlspecialchars($currentVersion); ?></span>
+                    <div class="form-control" style="background: var(--gray-50); display:flex; gap:8px; flex-wrap:wrap; height:auto; justify-content:space-between; align-items:center;">
+                        <span><?php echo htmlspecialchars($currentVersion, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></span>
+                        <a href="updates.php#check" style="display:inline-flex;align-items:center;gap:6px;color:#1d58b5;font-weight:600">
+                            检查更新<i data-update-dot role="img" aria-label="有新版本"<?= xgpAdminUpdateBadge() ? '' : ' hidden' ?>></i>
+                        </a>
                     </div>
                 </div>
                 <div class="form-group">

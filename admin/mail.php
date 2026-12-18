@@ -14,7 +14,7 @@ require_once __DIR__ . '/../includes/xgp-mail-editor.php';
 require_once __DIR__ . '/../includes/xgp-mail-otp.php';
 
 $db = Database::getInstance();
-$tabs = ['settings'=>'发件设置','template'=>'卡密模板','broadcast'=>'群发通知','queue'=>'发信队列'];
+$tabs = ['settings'=>'发件设置','template'=>'卡密模板','broadcast'=>'群发通知','queue'=>'发信队列','update'=>'更新通知'];
 $states = ['queued'=>'待投递','sending'=>'投递中','sent'=>'已提交','failed'=>'失败','uncertain'=>'结果待核实','skipped'=>'已跳过'];
 $h = static fn($v): string => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $read = static fn(array $src, string $key): string => is_string($src[$key] ?? null) ? $src[$key] : '';
@@ -22,16 +22,20 @@ $tab = $read($_GET, 'tab');
 if (!isset($tabs[$tab])) $tab = 'settings';
 $action = $read($_POST,'action');
 $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
-$editor = in_array($tab,['template','broadcast'],true);
+$update = $tab === 'update';
+if ($update) require_once __DIR__.'/../includes/xgp-update-mail.php';
+$editor = in_array($tab,['template','broadcast','update'],true);
 $notice = $tab==='broadcast';
 $scope = $tab==='template' ? $read($_GET,'type') : '';
 if (!in_array($scope,['claim','grant'],true)) $scope='';
+if ($update) $scope='update';
 $claim = $scope==='claim';
 $grant = $scope==='grant';
-$templateName = match ($scope) {'grant'=>'手动发卡', 'claim'=>'领取卡密', default=>'购买卡密'};
+$templateName = match ($scope) {'update'=>'更新通知','grant'=>'手动发卡', 'claim'=>'领取卡密', default=>'购买卡密'};
 $restoreSlot='xgp_mail_restore_'.($scope?:$tab);
 $previewCopy=static function(string $subject,string $body,string $format) use ($notice,$scope,$db): array {
     return match ($scope) {
+        'update'=>xgpUpdateMailPreview($db,$subject,$body,$format),
         'grant'=>xgpGrantTemplatePreview($db,$subject,$body,$format),
         'claim'=>xgpClaimTemplatePreview($db,$subject,$body,$format),
         default=>xgpMailPreview($subject,$body,$notice,$format,$db),
@@ -44,7 +48,7 @@ $reply = static function (array $data, int $code = 200): void {
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 };
-$target = 'mail.php?tab='.$tab.($scope!==''?'&type='.$scope:'');
+$target = 'mail.php?tab='.$tab.($tab==='template' && $scope!==''?'&type='.$scope:'');
 $warning = '';
 $editing = false;
 $alternate = '';
@@ -58,7 +62,7 @@ try {
     if ($isPost && !validateCsrfToken($read($_POST, 'csrf_token'))) {
         throw new InvalidArgumentException('表单已失效，请刷新页面后重试。');
     }
-    if ($isPost && $tab==='template' && $scope!==$read($_POST,'template_scope')) {
+    if ($isPost && ($tab==='template' || $update) && $scope!==$read($_POST,'template_scope')) {
         throw new InvalidArgumentException('模板类型已变化，请刷新后重试。');
     }
     if ($isPost && $action==='render' && $editor) {
@@ -66,14 +70,18 @@ try {
         if (!empty($sample['html'])) $sample['html']=xgpMailPreviewDocument($sample['html']);
         $reply(['ok'=>true]+$sample);
     }
-    xgpPayEnsure($db);
-    xgpMailEnsure($db);
-    xgpMailMaintenance($db);
+    if (!$update) {
+        xgpPayEnsure($db);
+        xgpMailEnsure($db);
+        xgpMailMaintenance($db);
+    }
     $cfg = xgpMailConfig($db);
     if ($editor) {
         if ($scope==='') xgpMailEditorEnsure($db);
-        $presets=xgpMailPresets($notice,$claim,$grant);
-        if ($grant) {
+        $presets=$update ? ['site'=>xgpUpdateMailPreset()] : xgpMailPresets($notice,$claim,$grant);
+        if ($update) {
+            $activeId='site';
+        } elseif ($grant) {
             $activeId=xgpGrantTemplateCurrent($db);
         } elseif ($claim) {
             $claimEnabled=xgpClaimTemplateEnabled($db);
@@ -123,7 +131,8 @@ try {
             $reset=$action==='reset-template';
             if ($reset && $read($_POST,'reset_confirm')!=='1') throw new InvalidArgumentException('请先确认恢复默认模板。');
             $copy=$reset?xgpMailEditorDefaults($presets[$preset]):compact('subject','body','format');
-            if ($grant) xgpGrantTemplateSave($db,$preset,$copy);
+            if ($update) xgpUpdateMailSave($db,$copy);
+            elseif ($grant) xgpGrantTemplateSave($db,$preset,$copy);
             elseif ($claim) xgpClaimTemplateSave($db,$preset,$copy);
             else xgpMailEditorSave($db,$notice,$preset,$copy);
             if ($notice) unset($_SESSION['xgp_mail_notice']);
@@ -186,6 +195,7 @@ try {
             [$subject,$body,$format,$alternate]=$restore;
         } else {
             $copy=match ($scope) {
+                'update'=>xgpUpdateMailLoad($db),
                 'grant'=>xgpGrantTemplateLoad($db,$preset,$source),
                 'claim'=>xgpClaimTemplateLoad($db,$preset,$source),
                 default=>$resume?$draft:xgpMailEditorLoad($db,$notice,$preset,$cfg,$source),
@@ -272,14 +282,15 @@ renderHeader('邮件中心','mail');
         <iframe title="验证码邮件示例" loading="lazy" sandbox="" referrerpolicy="no-referrer" srcdoc="<?= $h(xgpMailPreviewDocument($otp['html'])) ?>"></iframe>
     </div>
 </details>
-<?php elseif ($tab === 'template' || $tab === 'broadcast'): ?>
+<?php elseif ($editor): ?>
 <?php
     $notice = $tab === 'broadcast';
     $fields = ['site'=>'站点名称','email'=>'收件邮箱','email_name'=>'邮箱前缀','url'=>'站点网址','logo'=>'Logo 地址'];
     if ($grant) $fields += ['plan'=>'套餐名称','term'=>'授权时长','card'=>'卡密','issued_at'=>'发放时间','activate_url'=>'激活地址'];
     elseif ($claim) $fields += ['activity'=>'领取活动','type'=>'卡密类型','term'=>'授权时长','card'=>'卡密','device'=>'领取设备（脱敏）','claimed_at'=>'领取时间','activate_url'=>'激活地址'];
+    elseif ($update) $fields = xgpUpdateMailFields();
     elseif (!$notice) $fields += ['plan'=>'套餐名称','order_no'=>'订单号','amount'=>'支付金额','days'=>'授权时长','card'=>'卡密','paid_at'=>'支付时间'];
-    $fields+=['apps_url'=>'应用中心','docs_url'=>'帮助文档','claim_url'=>'领取卡密页','buy_url'=>'购买页','date'=>'当前日期','weekday'=>'星期','time'=>'当前时间','year'=>'年份'];
+    if (!$update) $fields+=['apps_url'=>'应用中心','docs_url'=>'帮助文档','claim_url'=>'领取卡密页','buy_url'=>'购买页','date'=>'当前日期','weekday'=>'星期','time'=>'当前时间','year'=>'年份'];
     $review = $notice && $confirm && $draft;
     $displayPreview = static function(array $rendered) use ($h): void { ?>
         <div class="xm-preview">
@@ -295,6 +306,12 @@ renderHeader('邮件中心','mail');
 <?php if ($notice): ?>
 <?php if (!$enabled || !$ready): ?><p class="xm-callout">可编辑、保存和预览模板。群发前请<a href="mail.php">开启发件服务</a>。</p><?php endif; ?>
 <?php if ($confirm && !$draft): ?><p class="xm-callout">上一次预览已失效，请重新填写并预览。</p><?php endif; ?>
+<?php elseif ($update): ?>
+<section class="xm-card xm-block">
+    <div class="xm-row xm-between"><h3>站长更新通知</h3><a href="updates.php">设置通知开关和站长邮箱 →</a></div>
+    <p>开启通知后，发现通过签名验证的新版本时仅发送给站长，不会群发给用户。保存模板不会开启通知或发送邮件。</p>
+    <?php if (!$enabled || !$ready): ?><p>可先编辑和预览模板。发送通知前请<a href="mail.php?tab=settings">配置并开启发件服务</a>。</p><?php endif; ?>
+</section>
 <?php else: ?>
 <nav class="xm-kinds" aria-label="卡密邮件类型">
     <a href="mail.php?tab=template"<?= $scope===''?' aria-current="page"':'' ?>>购买卡密</a>
@@ -360,7 +377,7 @@ renderHeader('邮件中心','mail');
             <button class="xm-reset" type="button" id="xm-reset">恢复默认</button>
         </div>
         <input type="hidden" name="reset_confirm" value="">
-        <label class="xm-top">选择排版
+        <label class="xm-top"<?= $update?' hidden':'' ?>>选择排版
             <select name="preset" id="xm-preset" class="form-control">
                 <?php foreach ($presets as $key=>$layout): ?>
                 <option value="<?= $h($key) ?>"<?= $key===$preset?' selected':'' ?>><?= $h($layout['label']) ?><?= !$notice && $key===$activeId?' · 使用中':'' ?></option>
@@ -369,6 +386,8 @@ renderHeader('邮件中心','mail');
         </label>
         <?php if ($notice): ?>
             <p>每套排版单独保存，保存不会群发。正式付款邮箱、已验证的活动领卡邮箱和已验证的手动发卡邮箱合并去重，每批每个邮箱只发一封。</p>
+        <?php elseif ($update): ?>
+            <p>建议保留 {{version}} 和 {{note}}。更新说明仅可用于正文，系统更新链接指向本站后台。</p>
         <?php else: ?>
             <p>仅用于<?= $templateName ?>通知和补发。请在正文中保留 {{card}}，不要放入主题。</p>
         <?php endif; ?>
@@ -390,7 +409,7 @@ renderHeader('邮件中心','mail');
         <textarea hidden name="alternate" id="xm-alternate"><?= $h($alternate) ?></textarea>
         <textarea hidden disabled id="xm-source"><?= $h($source['body']) ?></textarea>
         <?php if ($notice): ?><textarea hidden disabled id="xm-wrap"><?= $h($preset==='site'?xgpMailSiteNotice(true):xgpMailLayout(true,true)) ?></textarea><?php endif; ?>
-        <textarea hidden disabled id="xm-button"><?= $h($scope!==''?str_replace('{{url}}','{{activate_url}}',xgpMailHomeButton()):xgpMailHomeButton($notice)) ?></textarea>
+        <textarea hidden disabled id="xm-button"><?= $h($update?xgpUpdateMailButton():($scope!==''?str_replace('{{url}}','{{activate_url}}',xgpMailHomeButton()):xgpMailHomeButton($notice))) ?></textarea>
         <p id="xm-mode-hint" role="status">切换格式可保留两份草稿，仅提交当前格式。</p>
         <div class="xm-row xm-between xm-top"><b>插入动态字段</b><small id="xm-focus">插入至正文</small></div>
         <div class="xm-fields">
@@ -482,5 +501,5 @@ renderHeader('邮件中心','mail');
 </section>
 <?php endif; ?>
 </div>
-<script src="assets/js/mail.js?v=6"></script>
+<script src="assets/js/mail.js?v=7"></script>
 <?php renderFooter(); ?>

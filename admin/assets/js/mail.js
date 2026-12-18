@@ -40,6 +40,7 @@
         let dirty = editor.dataset.unsaved === '1', timer, active, seq = 0;
         const autoForm = $('claim-settings'), auto = autoForm?.elements.enabled;
         const grant = editor.elements.template_scope?.value === 'grant';
+        const update = editor.elements.template_scope?.value === 'update';
         const activation = grant || !!autoForm;
         const switchDirty = () => auto && auto.checked !== auto.defaultChecked;
         const discard = () => window.confirm('还有未保存的修改，确定放弃并继续？');
@@ -63,7 +64,7 @@
         });
         $('reset').onclick = () => {
             const item = preset.selectedOptions[0].textContent.split(' · 使用中')[0];
-            const scope = grant ? '手动发卡' : (autoForm ? '领取卡密' : '购买卡密');
+            const scope = update ? '站长更新通知' : (grant ? '手动发卡' : (autoForm ? '领取卡密' : '购买卡密'));
             const note = $('wrap') ? '不会群发通知。' : '恢复后仅用于' + scope + '邮件。';
             if (!window.confirm('恢复「' + item + '」的默认主题和正文？这会覆盖这套排版的修改。' + note)) return;
             editor.elements.reset_confirm.value = '1';
@@ -127,6 +128,10 @@
                     '纯文本用链接前往激活。两种格式分别保留草稿，只使用当前版本。';
                 $('home').textContent = html ? '插入激活按钮' : '插入激活链接';
             }
+            if (update) {
+                $('mode-hint').textContent = '如未插入系统更新入口，邮件末尾会自动补上本站后台的更新链接。';
+                $('home').textContent = html ? '插入更新按钮' : '插入更新链接';
+            }
             $('brand').textContent = !html && $('wrap') ? '套用品牌排版' : '载入本套原版正文';
             if (!html && $('wrap')) $('mode-hint').textContent = '写好通知后点「套用品牌排版」，自动加上站点 Logo 和首页按钮。';
         }
@@ -146,7 +151,7 @@
             target = input;
             $('focus').textContent = input === body ? '插入至正文' : '插入至主题';
             for (const el of tokenButtons) {
-                el.disabled = input === subject && el.dataset.token === '{{card}}';
+                el.disabled = input === subject && ['{{card}}','{{note}}'].includes(el.dataset.token);
             }
         }
         editor.querySelectorAll('[name=format]').forEach(r => {
@@ -207,7 +212,8 @@
         for (const el of tokenButtons) el.addEventListener('click', () => insert(el.dataset.token));
         $('home').onclick = () => {
             target = body;
-            insert(current === 'html' ? $('button').value : (activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}'));
+            const link = update ? '查看系统更新：{{update_url}}' : (activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}');
+            insert(current === 'html' ? $('button').value : link);
         };
     }
     if (!queue) return;

@@ -4,9 +4,9 @@
 
 [**⬇ 下载最新版完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [SHA-256 校验文件](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip.sha256) · [更新说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
 
-**[v2.0.1](https://github.com/iiidcc/ios-source-manager/releases/tag/v2.0.1)** · 项目进入 2.0 版本，全面优化站点，修复了许多 Bug。
+**[v2.0.2](https://github.com/iiidcc/ios-source-manager/releases/tag/v2.0.2)** · 新增[后台在线更新](#系统更新)，支持更新前预览和文件回退。
 
-[宝塔安装](#宝塔安装) · [旧站升级](#旧站升级) · [首页公告](#首页公告) · [订阅源管理](#订阅源管理) · [下载 CDN](#下载-cdn)
+[宝塔安装](#宝塔安装) · [系统更新](#系统更新) · [旧站升级](#旧站升级) · [首页公告](#首页公告) · [订阅源管理](#订阅源管理) · [下载 CDN](#下载-cdn)
 
 | 首页与卡密激活 | 应用中心 | 订阅源管理 |
 | :---: | :---: | :---: |
@@ -53,6 +53,7 @@
 | 在线获取 UDID（可选） | `dom`、`libxml`、`openssl`、`json` |
 | 站内支付（可选） | `curl`、`openssl`、`json`，本站 HTTPS；正式购买还需开启 SMTP |
 | 邮件中心（可选） | `openssl`、`json`；HTML 模板另需 `dom`、`libxml`。PHP 需能解析并连接 SMTP 服务器 |
+| 系统更新（可选） | `curl`、`zip`、`sodium`、`tokenizer`；需能解析 DNS 并通过 HTTPS 下载更新 |
 
 > 缺少扩展时，进入宝塔「软件商店 → 已安装 → 本站使用的 PHP 版本 → 设置 → 安装扩展」，按提示补齐后刷新安装页。PHP 8.x 已内置 `json`，无需另装。
 
@@ -75,11 +76,28 @@
 
 ## 旧站升级
 
-**v2.0.1 是完整安装包，不是增量补丁。** 已安装的网站无需重装，不要重新导入 `install.sql`。
+**v2.0.2 原生内置更新中心，不另提供旧版升级组件。** 从没有此功能的旧版首次迁入时，使用含更新中心的完整安装包手动合并，不要重装或重新导入 `install.sql`。
 
-1. 备份网站文件和数据库，将完整包解压到临时目录。按当前版本核对差异，例如 [v1.0.10 → v2.0.1](https://github.com/iiidcc/ios-source-manager/compare/v1.0.10...v2.0.1)。
-2. 先补齐新增文件，再合并有变更的程序和静态资源，最后更新 `version.txt`。保留 `config.php`、`install.lock`、`uploads/`、`alt-sync/sync-config.php` 和其他自定义内容。不要清空网站目录。新功能所需的表会按需创建，数据库用户需有建表权限。
-3. 检查后台版本、首页、应用中心和原有收款方式。使用一人付时，在「支付管理 → 一人付」刷新套餐，核对关联后再保存。无需重新填写密钥。
+1. 备份网站文件和数据库，将完整包解压到临时目录。按当前版本核对差异，例如 [v2.0.1 → v2.0.2](https://github.com/iiidcc/ios-source-manager/compare/v2.0.1...v2.0.2)。
+2. 先补齐新增文件，再合并有变更的程序和静态资源。首次迁入须包含同一版本的 `includes/xgp-update-key.php`（公钥）和 `includes/xgp-update-inventory.json`（签名清单），最后更新 `version.txt`。保留 `config.php`、`install.lock`、`uploads/`、`alt-sync/sync-config.php` 和其他自定义内容。不要清空网站目录。新功能所需的表会按需创建，数据库用户需有建表权限。
+3. 本版已移除旧更新类。手动升级时，如旧站仍有 `includes/class.updater.php`，确认自定义代码未引用后再移除。检查后台版本、首页、应用中心和原有收款方式。使用一人付时，在「支付管理 → 一人付」刷新套餐，核对关联后再保存。无需重新填写密钥。
+
+## 系统更新
+
+**新站请下载完整安装包。** 扩展名为 ZIP 的在线更新包（`ios-source-manager-update.zip`）只供更新中心使用，不要直接解压覆盖网站。v2.0.2 是首个支持在线更新的版本，之后发布更高版本时才会提示升级。
+
+1. 进入「网站管理 → 系统更新」查看环境检查。程序目录须可写；网站和工作目录所在磁盘各需至少 64 MB 可用空间。工作目录默认位于网站根目录的上一级，名称为 `.xgp-update-` 加站点路径摘要。也可在 `config.php` 用常量 `XGP_UPDATE_DIR` 指定独立的站外绝对路径。目录应仅允许本站 PHP 用户访问（Linux 权限 `0700`），不可通过网页访问；如启用 `open_basedir`，须允许访问此目录。Linux 还可使用由系统管理员提前创建的隔离测试目录（仅在明确预置时识别，程序不会主动在共享临时目录下创建）。如检查结果标记为「站外临时目录」，系统清理可能移除更新设置、暂存包和在线回退副本，正式使用时请指定持久化目录。
+2. 先备份网站和数据库。点「检查更新」→「下载并校验」，核对版本说明及新增、替换、移除的文件。遇到本地修改，先决定是否采用官方版；可保留的样式会显示「保留本地样式」。不确定时暂停，手动合并后重新检查。点「确认更新」并再次确认才会写入程序文件。自动检查只提醒，不自动安装。
+3. 在线更新不覆盖配置、安装锁、上传目录或订阅同步配置。校验通过后保留最近一次程序回退备份；失败会尝试自动恢复。更新中断先点「恢复更新」，已完成的更新可选「回退版本」。**文件回退不撤销数据库变更，也不恢复业务数据。**
+
+后台打不开时，以本站运行用户从网站根目录执行以下命令。先看状态，确认存在未完成事务或可回退版本后再执行第二条。自定义工作目录时，两条命令都要追加 `--work=工作目录绝对路径`。
+
+```sh
+php alt-sync/recover-update.php --status
+php alt-sync/recover-update.php --restore
+```
+
+如果站内恢复脚本也无法加载，可从工作目录 `backups/state.json` 对应的批次目录运行备份中的 `recover-update.php`，使用 `--root=网站根目录绝对路径` 代替 `--work`。先核对 `--status`，再决定是否执行 `--restore`。
 
 ## 首页公告
 

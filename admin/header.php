@@ -3,6 +3,37 @@
 // Upstream attribution and license notices are retained; see the distribution LICENSE.
 require_once __DIR__ . '/branding.php';
 
+// Keep the dashboard available while a site is installing or replacing files.
+// Reading a badge must never make a release or download request.
+function xgpAdminUpdatesReady(): bool {
+    return !empty($_SESSION['admin_logged_in']) && function_exists('generateCsrfToken')
+        && is_file(__DIR__ . '/../install.lock') && is_file(__DIR__ . '/../includes/xgp-updates.php');
+}
+
+function xgpAdminUpdateBadge(): bool {
+    static $badge = null;
+    if (!xgpAdminUpdatesReady()) return false;
+    if ($badge === null) {
+        try {
+            require_once __DIR__ . '/../includes/xgp-updates.php';
+            $badge = xgpUpdateBadge();
+        } catch (Throwable $e) {
+            $badge = false;
+        }
+    }
+    return (bool)$badge;
+}
+
+function xgpAdminUpdateDue(): bool {
+    if (!xgpAdminUpdatesReady() || basename($_SERVER['SCRIPT_NAME'] ?? '') === 'updates.php') return false;
+    try {
+        require_once __DIR__.'/../includes/xgp-updates.php';
+        return (new XgpUpdates(dirname(__DIR__)))->due();
+    } catch (Throwable $ignore) {
+        return false;
+    }
+}
+
 function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     $menuItems = [
         ['id' => 'index', 'url' => 'index.php', 'icon' => 'chart', 'title' => '概览'],
@@ -31,6 +62,7 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
         ['id' => 'site_settings', 'url' => 'site_settings.php', 'icon' => 'sliders', 'title' => '网站设置'],
         ['id' => 'mail', 'url' => 'mail.php', 'icon' => 'mail', 'title' => '邮件中心'],
         ['id' => 'site_security', 'url' => 'site_security.php', 'icon' => 'lock', 'title' => '网站安全'],
+        ['id' => 'updates', 'url' => 'updates.php', 'icon' => 'refresh', 'title' => '系统更新'],
     ];
     
     $username = $_SESSION['admin_username'] ?? 'Admin';
@@ -44,6 +76,14 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <?php if (xgpAdminUpdatesReady()): ?>
+    <meta name="xgp-update-token" content="<?= htmlspecialchars(generateCsrfToken(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+    <?php endif; ?>
+    <style>
+        [data-update-dot]{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:#e7374d;vertical-align:middle}
+        [data-update-dot][hidden]{display:none!important}
+        .sidebar-nav [data-update-dot]{margin-left:auto}
+    </style>
     <title><?php echo htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?> - <?php echo htmlspecialchars($siteTitle, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></title>
     <link rel="stylesheet" href="assets/admin.css">
     <link rel="stylesheet" href="assets/css/header.css">
@@ -115,10 +155,15 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
                             <?php elseif ($item['icon'] === 'mail'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4.5" width="20" height="15" rx="2.5"/><path d="m3 6 9 7 9-7"/></svg>
+                            <?php elseif ($item['icon'] === 'refresh'): ?>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M21 10a9.2 9.2 0 0 0-16.7-3M3 14a9.2 9.2 0 0 0 16.7 3"/></svg>
                             <?php elseif ($item['icon'] === 'lock'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                             <?php endif; ?>
                             <span><?php echo $item['title']; ?></span>
+                            <?php if ($item['id'] === 'updates'): ?>
+                                <i data-update-dot role="img" aria-label="有新版本"<?= xgpAdminUpdateBadge() ? '' : ' hidden' ?>></i>
+                            <?php endif; ?>
                         </a>
                     <?php endif; ?>
                 <?php endforeach; ?>
@@ -159,6 +204,9 @@ function renderFooter() {
     <script src="assets/js/card_keys.js?v=5"></script>
     <script src="assets/js/devices.js"></script>
     <script src="assets/js/blacklist.js"></script>
+    <?php if (xgpAdminUpdateDue() && is_file(__DIR__.'/assets/js/update-badge.js')): ?>
+    <script defer src="assets/js/update-badge.js?v=1"></script>
+    <?php endif; ?>
     <!-- 页脚 -->
     <footer class="admin-footer">
         <div class="footer-content">
