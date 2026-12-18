@@ -90,7 +90,7 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     <link rel="stylesheet" href="assets/css/forms.css">
     <link rel="stylesheet" href="assets/css/apps.css">
     <?php if ($activeMenu === 'card_keys'): ?><link rel="stylesheet" href="assets/css/card_keys.css?v=4"><?php endif; ?>
-    <link rel="stylesheet" href="assets/css/devices.css">
+    <link rel="stylesheet" href="assets/css/devices.css?v=2">
     <link rel="stylesheet" href="assets/css/blacklist.css">
     <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=5"><?php endif; ?>
     <?php if ($paymentChannel === 'opcpay'): ?><link rel="stylesheet" href="assets/css/opcpay.css?v=1"><?php endif; ?>
@@ -207,22 +207,10 @@ function renderFooter() {
     <?php if (xgpAdminUpdateDue() && is_file(__DIR__.'/assets/js/update-badge.js')): ?>
     <script defer src="assets/js/update-badge.js?v=1"></script>
     <?php endif; ?>
-    <!-- 页脚 -->
+    <?php if ($copyright !== ''): ?>
     <footer class="admin-footer">
-        <div class="footer-content">
-            <div class="footer-left">
-                <?php if ($copyright !== ''): ?><p class="footer-copyright"><?php echo htmlspecialchars($copyright, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></p><?php endif; ?>
-            </div>
-            <div class="footer-right">
-                <p class="footer-info">
-                    <a href="https://github.com/XooUooX/iOS_AppStore" target="_blank" rel="noopener noreferrer" class="footer-link">
-                        <span>上游项目：Ning.Si 软件源管理系统</span>
-                    </a>
-                </p>
-            </div>
-        </div>
+        <p class="footer-copyright"><?= htmlspecialchars($copyright, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
     </footer>
-
     <style>
     .admin-footer {
         background: var(--white);
@@ -231,69 +219,18 @@ function renderFooter() {
         margin-top: 40px;
         text-align: center;
         font-size: 12px;
-        color: var(--gray-500);
-    }
-
-    .footer-content {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        gap: 20px;
-        max-width: 1400px;
-        margin: 0 auto;
-    }
-
-    .footer-left,
-    .footer-right {
-        flex: none;
-    }
-
-    .footer-left {
-        text-align: center;
-    }
-
-    .footer-right {
-        text-align: center;
-    }
-
-    .footer-copyright {
-        margin: 0;
         color: var(--gray-600);
         font-weight: 500;
+        overflow-wrap: anywhere;
     }
 
-    .footer-info {
-        margin: 0;
-        color: var(--gray-500);
-    }
-
-    .footer-link {
-        color: var(--gray-500);
-        text-decoration: none;
-        transition: all 0.3s ease;
-    }
-
-    .footer-link:hover {
-        color: var(--primary);
-        text-decoration: underline;
-    }
+    .footer-copyright { margin: 0; }
 
     @media screen and (max-width: 768px) {
-        .admin-footer {
-            padding: 16px 20px;
-        }
-
-        .footer-content {
-            flex-direction: column;
-            gap: 12px;
-        }
-
-        .footer-left,
-        .footer-right {
-            text-align: center;
-        }
+        .admin-footer { padding: 16px 20px; }
     }
     </style>
+    <?php endif; ?>
 </body>
 </html>
     <?php

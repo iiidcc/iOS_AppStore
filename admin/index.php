@@ -267,7 +267,7 @@ renderHeader('概览', 'index');
     </div>
     <div class="panel-body">
         <div class="table-container">
-            <table class="table">
+            <table class="table device-records">
                 <thead>
                     <tr>
                         <th>设备ID</th>
@@ -285,9 +285,9 @@ renderHeader('概览', 'index');
                         }
                     ?>
                     <tr>
-                        <td><?php echo htmlspecialchars(substr($device['device_id'], 0, 20) . '...'); ?></td>
-                        <td><?php echo htmlspecialchars($deviceName !== '' ? $deviceName : '未命名', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
-                        <td><?php echo htmlspecialchars($device['card_key']); ?></td>
+                        <td><code class="device-id"><?= htmlspecialchars(($device['device_id'] ?? '') !== '' ? $device['device_id'] : '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></td>
+                        <td class="device-name"><?php echo htmlspecialchars($deviceName !== '' ? $deviceName : '未命名', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
+                        <td><code class="device-id"><?= htmlspecialchars(($device['card_key'] ?? '') !== '' ? $device['card_key'] : '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></td>
                         <td><?php echo $device['expire_time']; ?></td>
                         <td>
                             <?php 

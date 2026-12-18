@@ -156,13 +156,13 @@ renderHeader('设备管理', 'devices');
                     <option value="1" <?php echo $status === '1' ? 'selected' : ''; ?>>正常</option>
                     <option value="2" <?php echo $status === '2' ? 'selected' : ''; ?>>过期</option>
                 </select>
-                <input type="text" name="keyword" class="form-control" placeholder="搜索设备ID/卡密" value="<?php echo htmlspecialchars($keyword); ?>" style="flex: 1; min-width: 300px;">
+                <input type="text" name="keyword" class="form-control" placeholder="搜索设备ID/卡密" value="<?php echo htmlspecialchars($keyword); ?>" style="flex: 1; min-width: 0;">
                 <button type="submit" class="btn btn-primary" style="flex-shrink: 0;">搜索</button>
             </form>
         </div>
 
         <div class="table-container">
-            <table class="table">
+            <table class="table device-records">
                 <thead>
                     <tr>
                         <th>设备ID</th>
@@ -176,8 +176,8 @@ renderHeader('设备管理', 'devices');
                 <tbody>
                     <?php foreach ($list['list'] as $item): ?>
                     <tr>
-                        <td><code><?php echo htmlspecialchars(substr($item['device_id'], 0, 12) . '...'); ?></code></td>
-                        <td><code><?= !empty($item['card_key']) ? htmlspecialchars(substr($item['card_key'], 0, 10).'...') : '—' ?></code></td>
+                        <td><code class="device-id"><?= htmlspecialchars(($item['device_id'] ?? '') !== '' ? $item['device_id'] : '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></td>
+                        <td><code class="device-id"><?= htmlspecialchars(($item['card_key'] ?? '') !== '' ? $item['card_key'] : '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></td>
                         <td><?php echo $item['bind_time'] ? date('Y-m-d', strtotime($item['bind_time'])) : '-'; ?></td>
                         <td><?php echo $item['expire_time'] ? date('Y-m-d', strtotime($item['expire_time'])) : '-'; ?></td>
                         <td>

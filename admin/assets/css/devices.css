@@ -1,5 +1,32 @@
 /* 后台管理系统 - 设备管理页面样式 */
 
+/* 概览与设备列表：标识可换行，时间、状态和操作保持在一行。 */
+.admin-main:has(.device-records) {
+    min-width: 0;
+}
+
+.table.device-records th,
+.table.device-records td {
+    padding: 14px 12px;
+    white-space: nowrap;
+}
+
+.table.device-records .device-id {
+    display: block;
+    min-width: 17ch;
+    max-width: 40ch;
+    margin: 0;
+    white-space: normal;
+    font-family: ui-monospace, Consolas, monospace;
+    user-select: all;
+}
+
+.table.device-records .device-name {
+    min-width: 7em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 /* 设备列表 */
 .device-list {
     background: var(--white);
