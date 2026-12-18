@@ -10,7 +10,7 @@ require_once __DIR__ . '/common.php';
 checkAdminLogin();
 
 $device = new Device();
-$message = '';
+$message = getPrgMessage();
 
 // 禁用设备
 if (isset($_GET['disable'])) {
@@ -29,11 +29,16 @@ if (isset($_GET['enable'])) {
 }
 
 // 删除设备
-if (isset($_GET['delete'])) {
-    $deviceId = $_GET['delete'];
-    $device->delete($deviceId);
-    $message = showMessage('设备已删除');
-    logOperation('删除设备', "删除设备: {$deviceId}");
+if (($_POST['action']??'')==='delete_device') {
+    $deviceId=$_POST['device_id']??'';
+    $back='devices.php?page='.max(1,(int)($_GET['page']??1));
+    if (!is_string($_POST['csrf_token']??null) || !validateCsrfToken($_POST['csrf_token'])
+        || !is_string($deviceId) || $deviceId==='') redirectAfterPost($back,'请刷新列表后重试。','danger');
+    $affected=Database::getInstance()->delete('devices',"id=? AND device_id=? AND COALESCE(CAST(bind_time AS CHAR),'')=?",
+        [(int)($_POST['row_id']??0),$deviceId,(string)($_POST['bound']??'')]);
+    if (!$affected) redirectAfterPost($back,'设备不存在或已重新绑定，未删除。','warning');
+    logOperation('删除设备','永久删除 1 条设备记录');
+    redirectAfterPost($back,'设备已永久删除。');
 }
 
 // 拉黑设备
@@ -172,7 +177,7 @@ renderHeader('设备管理', 'devices');
                     <?php foreach ($list['list'] as $item): ?>
                     <tr>
                         <td><code><?php echo htmlspecialchars(substr($item['device_id'], 0, 12) . '...'); ?></code></td>
-                        <td><code><?php echo htmlspecialchars(substr($item['card_key'], 0, 10) . '...'); ?></code></td>
+                        <td><code><?= !empty($item['card_key']) ? htmlspecialchars(substr($item['card_key'], 0, 10).'...') : '—' ?></code></td>
                         <td><?php echo $item['bind_time'] ? date('Y-m-d', strtotime($item['bind_time'])) : '-'; ?></td>
                         <td><?php echo $item['expire_time'] ? date('Y-m-d', strtotime($item['expire_time'])) : '-'; ?></td>
                         <td>
@@ -207,7 +212,14 @@ renderHeader('设备管理', 'devices');
                             <?php else: ?>
                             <a href="?disable=<?php echo urlencode($item['device_id']); ?>&page=<?php echo $page; ?>" class="btn btn-sm btn-secondary" onclick="return confirm('确定禁用此设备？')">禁用</a>
                             <?php endif; ?>
-                            <a href="?delete=<?php echo urlencode($item['device_id']); ?>&page=<?php echo $page; ?>" class="btn btn-sm btn-danger" onclick="return confirm('确定删除此设备？此操作不可恢复！')">删除</a>
+                            <form style="display:inline" method="post" action="devices.php?page=<?= max(1,$page) ?>" onsubmit="return confirm('永久删除这台设备的授权记录？卡密不会自动重置，订单和黑名单不受影响。')">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="delete_device">
+                                <input type="hidden" name="row_id" value="<?= (int)$item['id'] ?>">
+                                <input type="hidden" name="device_id" value="<?= htmlspecialchars($item['device_id'],ENT_QUOTES,'UTF-8') ?>">
+                                <input type="hidden" name="bound" value="<?= htmlspecialchars($item['bind_time']??'',ENT_QUOTES,'UTF-8') ?>">
+                                <button type="submit" class="btn btn-sm btn-danger">删除</button>
+                            </form>
                         </td>
                     </tr>
                     <?php endforeach; ?>

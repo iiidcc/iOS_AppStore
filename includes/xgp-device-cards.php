@@ -90,7 +90,7 @@ function xgpDeviceCards($db, string $udid, bool $verifiedBuyer=false): array
             default => 'previous'
         };
         $label=match((int)$row['card_type']) {
-            1=>'月卡',2=>'季卡',3=>'年卡',4=>'永久卡',
+            1=>'月卡',2=>'季卡',3=>'年卡',4=>'永久卡',7=>'周卡',
             default=>(int)$row['expire_days']>0 ? (int)$row['expire_days'].' 天卡' : '自定义卡'
         };
         $item=['tail'=>preg_match('/\A[A-Za-z0-9]{4}\z/',$row['tail']) ? $row['tail'] : '',

@@ -9,6 +9,7 @@ header('Referrer-Policy: no-referrer');
 header('X-Frame-Options: DENY');
 require_once __DIR__ . '/../includes/xgp-payment.php';
 require_once __DIR__ . '/../includes/xgp-order-actions.php';
+require_once __DIR__ . '/../includes/xgp-order-purge.php';
 
 $db = Database::getInstance();
 $tabs = ['settings'=>'支付设置', 'products'=>'套餐管理', 'orders'=>'订单管理', 'stats'=>'营收统计'];
@@ -35,19 +36,33 @@ if (strlen($search) > 80) $search = '';
 $page = max(1, min(1000000, (int)$value($_GET, 'page')));
 $archived = $value($_GET,'archived')==='1';
 $ordersUrl = 'payments.php?' . http_build_query(['tab'=>'orders', 'q'=>$search, 'status'=>$status] + ($archived ? ['archived'=>1] : []));
+$binUrl = $ordersUrl.'&page='.$page;
+$inBin = $tab==='orders' && $archived;
+$operator = [(int)($_SESSION['admin_id']??0),(string)($_SESSION['admin_username']??'')];
+$purge = $_SESSION['xgp_pay_purge']??null;
+if ($purge && (($purge['expires']??0)<=time() || ($purge['operator']??null)!==$operator)) {
+    unset($_SESSION['xgp_pay_purge']);
+    $purge=null;
+}
+if (!$inBin || ($purge['url']??null)!==$binUrl || $value($_GET,'purge_check')!=='1') $purge=null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $value($_POST, 'action');
     $scope = array_key_exists('scope',$_POST) ? $value($_POST,'scope') : null;
     $wasPrivate = isset($_POST['private_view']) ? $value($_POST,'private_view')==='1' : null;
-    $json = in_array($action,['test','save','disable'],true) && ($_SERVER['HTTP_ACCEPT'] ?? '') === 'application/json';
+    $json = in_array($action,['test','save','disable','method_order'],true) && ($_SERVER['HTTP_ACCEPT'] ?? '') === 'application/json';
     $target = 'payments.php?tab=' . $tab;
     $error = '';
     try {
         if (!validateCsrfToken($value($_POST, 'csrf_token'))) {
             throw new InvalidArgumentException('表单已失效，请刷新页面后重试。');
         }
-        if ($action==='visibility') {
+        if ($action==='method_order') {
+            if ($tab!=='settings' || xgpPayNotifyUrl()==='') throw new InvalidArgumentException('请在本站 HTTPS 支付设置中操作。');
+            xgpPaySaveMethodOrder($db, $_POST['method_order'] ?? null);
+            $message = '收款方式排序已保存。';
+            logOperation('支付设置', $message);
+        } elseif ($action==='visibility') {
             $target = 'payments.php?tab=settings';
             $visibility = $value($_POST,'visibility');
             if ($tab!=='settings' || xgpPayNotifyUrl()==='') throw new InvalidArgumentException('请在本站 HTTPS 支付设置中操作。');
@@ -160,6 +175,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             xgpPayDeletePlan($db, (int)$id, $value($_POST, 'revision'));
             $message = '套餐已删除，原有订单和已发卡密均已保留。';
             logOperation('套餐管理', '删除套餐 #' . $id);
+        } elseif (in_array($action,['purge_preview','purge_confirm','purge_cancel'],true)) {
+            $target=$binUrl;
+            if (!$inBin || xgpPayNotifyUrl()==='') {
+                throw new InvalidArgumentException('请在本站 HTTPS 订单回收站中操作。');
+            }
+            $message='';
+            if ($action==='purge_preview') {
+                unset($_SESSION['xgp_pay_purge']);
+                $mode=$value($_POST,'purge_mode');
+                $numbers=match ($mode) {
+                    'all'=>null,
+                    'selected'=>is_array($_POST['numbers']??null)?$_POST['numbers']:[],
+                    default=>[$mode],
+                };
+                $preview=xgpPayPurgePreview($db,$numbers);
+                $_SESSION['xgp_pay_purge']=$preview+[
+                    'nonce'=>bin2hex(random_bytes(24)), 'expires'=>time()+300, 'operator'=>$operator, 'url'=>$binUrl,
+                    'numbers'=>$numbers, 'scope'=>match ($mode) {
+                        'all'=>'整个回收站（跨所有页，忽略当前筛选）','selected'=>'本页勾选的订单',default=>'单笔订单',
+                    },
+                ];
+                $target.='&purge_check=1#xp-purge-check';
+            } else {
+                if (!$purge || !hash_equals($purge['nonce'],$value($_POST,'nonce'))) {
+                    throw new InvalidArgumentException('清理预览已失效，请重新选择并核对。');
+                }
+                unset($_SESSION['xgp_pay_purge']);
+                if ($action==='purge_confirm') {
+                    if ($value($_POST,'verified')!=='1') throw new InvalidArgumentException('请核对清理范围并勾选确认。');
+                    $result=xgpPayPurgeExecute($db,$purge);
+                    $message=sprintf('已永久清理 %d 笔，其中已付款 %d 笔；跳过 %d 笔（含预览后发生变化的订单）。',
+                        $result['deleted'],$result['paid'],$result['skipped']);
+                    logOperation('订单管理',$purge['scope'].' · '.$message);
+                }
+            }
         } elseif (in_array($action,['cancel','archive','restore','reissue'],true)) {
             $target = $ordersUrl . '&page=' . $page;
             if ($tab!=='orders' || xgpPayNotifyUrl()==='' || $value($_POST,'verified')!=='1') {
@@ -221,18 +271,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = $e->getMessage() ?: '请检查输入内容。';
     } catch (Throwable $e) {
         $error = match ($action) {
+            'purge_preview','purge_confirm','purge_cancel'=>'未完成永久清理，请核对订单、收款凭证、卡密和邮箱关联后重新预览。',
             'cancel','restore','archive','reissue'=>'订单操作未完成。请刷新核对支付、发卡及流水记录后再处理。',
             'refresh' => '暂时无法核对支付结果，请稍后再查。',
             'approve' => '核款未完成，请刷新并检查订单状态和对应流水。',
             'product' => '无法保存套餐，请检查套餐内容及数据库权限。',
             'delete_product' => '暂时无法删除套餐，请刷新列表并检查一人付关联及数据库权限。',
+            'method_order' => '暂时无法保存收款方式排序，请稍后重试。',
             default => '配置处理失败，请检查密钥、证书、扩展及存储目录权限。'
         };
     }
     if ($json) {
         header('Content-Type: application/json; charset=utf-8');
         $reply = ['ok'=>$error === '', 'message'=>$error ?: $message];
-        if (!$error && $scope!==null && $action!=='test') {
+        if (!$error && $scope!==null && in_array($action, ['save','disable'], true)) {
             // Only public UI state is returned, never the encrypted profiles.
             $saved = xgpPayRead($db,'active');
             $reply['enabled'] = array_keys(xgpPayRoutes($saved));
@@ -257,6 +309,8 @@ try {
         $route = $settings['route'] ?? 'external';
         $onsite = isset($routes[$route]) && $route !== 'external';
         $callback = xgpPayNotifyUrl();
+        $methodLabels = ['alipay'=>$routes['alipay'], 'transfer'=>'支付宝免挂支付', 'opcpay'=>'一人付'];
+        $methodOrder = xgpPayMethodOrder($db);
         $activeGroup = in_array($route, $assisted, true) ? 'transfer' : 'alipay';
         $enabled = $settings['enabled_routes'];
         $selectedMode = $settings['transfer_route'];
@@ -359,6 +413,18 @@ if ($tab === 'settings') {
 .xpay .xp-method-line{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;margin-top:14px}
 .xpay .xp-method-line .xp-methods{margin-top:0}
 .xpay .xp-method-line>strong{font-size:13px;color:var(--gray-600)}
+.xpay .xp-order{display:grid;grid-template-columns:minmax(0,1fr) minmax(285px,1fr);align-items:center;gap:12px 28px}
+.xpay .xp-order-list{grid-column:2;grid-row:1 / 3;margin:0;padding:0;list-style:none;border:1px solid var(--gray-200);border-radius:10px}
+.xpay .xp-order-list li{display:flex;align-items:center;gap:8px;padding:6px 10px}
+.xpay .xp-order-list li+li{border-top:1px solid var(--gray-200)}
+.xpay .xp-order-list strong{margin-right:auto;font-size:14px}
+.xpay .xp-order-list [data-rank]{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:7px;background:#edf4fe;color:#1d58b5;font-size:13px;font-weight:600}
+.xpay .xp-order-list button{display:grid;place-items:center;flex:none;width:36px;height:34px;border-radius:7px;border:1px solid var(--gray-200);color:#1d58b5;background:#fff;cursor:pointer}
+.xpay .xp-order-list button:enabled:hover{background:#edf4fe;border-color:#93b7ef}
+.xpay .xp-order-list button:disabled{opacity:.35}
+.xpay .xp-order-list [data-move="1"] svg{transform:rotate(180deg)}
+.xpay .xp-order [role=status]{color:#1d58b5;font-size:13px}
+.xpay .xp-order [role=status].xp-failed{color:#ae3029}
 .xpay .xp-profile summary{cursor:pointer;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15px;font-weight:600;list-style:none}
 .xpay .xp-profile summary::-webkit-details-marker{display:none}
 .xpay .xp-profile summary::after{content:"";width:7px;height:7px;border-right:2px solid #657b97;border-bottom:2px solid #657b97;transform:rotate(45deg);margin:0 4px 3px auto}
@@ -463,6 +529,13 @@ if ($tab === 'settings') {
 .xpay .xp-op[data-op="archive"],.xpay .xp-op[data-op="cancel"]{color:#a83934;background:#fff1ef}
 .xpay .xp-op[data-op="reissue"]{background:#ecf8f3;color:#067353}
 .xpay .xp-op:hover{filter:brightness(.95)}
+.xpay .xp-purge-one{font:inherit;font-size:12px;line-height:1.5;border:none;padding:5px 9px;cursor:pointer;border-radius:7px;color:#a83934;background:#fff1ef}
+.xpay .xp-purge-one:hover{background:#ffe4e0}
+.xpay .xp-purge-label{display:inline-flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
+.xpay .xp-purge-label input{flex:none;width:16px;height:16px}
+.xpay #xp-purge-check{scroll-margin-top:88px;line-height:1.7}
+.xpay #xp-purge-check details{margin:8px 0}
+.xpay #xp-purge-check code{display:block;overflow-wrap:anywhere}
 .xpay #xp-confirm{position:fixed;inset:0;border:none;max-width:min(460px,94vw);max-height:90dvh;width:100%;padding:22px;margin:auto;border-radius:16px;box-sizing:border-box;color:inherit;overflow:auto;box-shadow:0 20px 60px #13243e35}
 .xpay #xp-confirm::backdrop{background:rgba(15,30,52,.42)}
 .xpay #xp-confirm .xp-field,.xpay #xp-confirm p{margin:10px 0}
@@ -484,6 +557,10 @@ if ($tab === 'settings') {
 }
 @media(max-width:780px){
 .xpay .xp-block,.xpay .xp-actions{padding:16px}
+.xpay .xp-order{grid-template-columns:minmax(0,1fr)}
+.xpay .xp-order-list{grid-column:auto;grid-row:auto}
+.xpay .xp-order-list li{padding:6px;gap:6px}
+.xpay .xp-order-list button{width:40px;height:40px}
 .xpay .xp-grid,.xpay .xp-files{grid-template-columns:minmax(0,1fr);gap:10px}
 .xpay .xp-methods{gap:8px;width:100%}
 .xpay .xp-chooser .xp-choice{min-height:42px;justify-content:flex-start}
@@ -537,6 +614,92 @@ if ($tab === 'settings') {
 <?php if ($warning): ?>
     <?= showMessage($warning, 'danger') ?>
 <?php elseif ($tab === 'settings'): ?>
+<form id="pay-method-order" class="xp-card xp-block xp-order" method="post" action="payments.php?tab=settings"
+      data-default="<?= $h(implode(',',XGP_PAY_DEFAULT_ORDER)) ?>" data-secure="<?= $callback ? 1 : 0 ?>" aria-labelledby="pay-order-title">
+    <?= csrfField() ?>
+    <input type="hidden" name="action" value="method_order">
+    <div>
+        <h3 id="pay-order-title">收款方式排序</h3>
+        <p class="xp-note">从上到下排列购买页的收款方式。只展示当前可用的渠道，排序不会更改开关或收款资料。</p>
+    </div>
+    <ol class="xp-order-list" aria-label="收款方式显示顺序">
+        <?php foreach ($methodOrder as $index=>$key): ?>
+        <li data-method="<?= $h($key) ?>">
+            <input type="hidden" name="method_order[]" value="<?= $h($key) ?>">
+            <span data-rank aria-hidden="true"><?= $index+1 ?></span>
+            <strong><?= $h($methodLabels[$key]) ?></strong>
+            <?php foreach ([-1=>'上移',1=>'下移'] as $move=>$direction): ?>
+                <button type="button" data-move="<?= $move ?>" aria-label="<?= $h($direction.$methodLabels[$key]) ?>" title="<?= $direction ?>" disabled>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+                </button>
+            <?php endforeach; ?>
+        </li>
+        <?php endforeach; ?>
+    </ol>
+    <div class="xp-row">
+        <button type="submit" class="btn btn-primary" disabled>保存排序</button>
+        <button type="button" class="btn btn-secondary" id="pay-method-reset" disabled>恢复默认</button>
+        <span role="status"><?= $callback ? '' : '请通过本站 HTTPS 地址修改排序。' ?></span>
+    </div>
+</form>
+<script>
+(() => {
+    const form = document.getElementById('pay-method-order');
+    if (form.dataset.secure !== '1') return;
+    const list = form.querySelector('ol');
+    const save = form.querySelector('[type=submit]');
+    const reset = document.getElementById('pay-method-reset');
+    const status = form.querySelector('[role=status]');
+    const byId = new Map(Array.from(list.children, row => [row.dataset.method, row]));
+    const current = () => Array.from(list.children, row => row.dataset.method).join(',');
+    let saved = current(), busy = false;
+    function refresh(message, failed = false) {
+        const order = current();
+        Array.from(list.children).forEach((row, i) => {
+            row.querySelector('[data-rank]').textContent = i + 1;
+            row.querySelector('[data-move="-1"]').disabled = busy || i === 0;
+            row.querySelector('[data-move="1"]').disabled = busy || row === list.lastElementChild;
+        });
+        save.disabled = busy || order === saved;
+        reset.disabled = busy || order === form.dataset.default;
+        status.classList.toggle('xp-failed', failed);
+        status.textContent = message ?? (order === saved ? '' : '尚未保存');
+    }
+    list.addEventListener('click', event => {
+        const button = event.target.closest('button[data-move]');
+        if (!button || button.disabled || busy) return;
+        const row = button.closest('li');
+        if (button.dataset.move === '-1') row.previousElementSibling.before(row);
+        else row.nextElementSibling.after(row);
+        refresh();
+        (button.disabled ? row.querySelector('button:enabled') : button).focus({preventScroll:true});
+    });
+    reset.addEventListener('click', () => {
+        for (const id of form.dataset.default.split(',')) list.appendChild(byId.get(id));
+        refresh();
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (save.disabled || busy) return;
+        busy = true;
+        refresh('正在保存…');
+        try {
+            const res = await fetch(form.getAttribute('action'), {
+                method:'POST', body:new FormData(form), headers:{Accept:'application/json'}, redirect:'error', mode:'same-origin'
+            });
+            const reply = await res.json();
+            if (!res.ok || typeof reply.ok !== 'boolean') throw new Error();
+            if (reply.ok) saved = current();
+            busy = false;
+            refresh(reply.message, !reply.ok);
+        } catch {
+            busy = false;
+            refresh('未能确认保存结果，请刷新后核对。', true);
+        }
+    });
+    refresh();
+})();
+</script>
 <div class="xp-card" id="pay-shell">
 <form method="post" id="pay-settings" data-secure="<?= $callback ? 1 : 0 ?>" data-private="<?= $private?1:0 ?>" autocomplete="off">
     <?= csrfField() ?>
@@ -1230,9 +1393,55 @@ if ($tab === 'settings') {
             <a class="btn btn-secondary" href="payments.php?tab=orders<?= $archived?'&amp;archived=1':'' ?>">重置</a>
         </form>
         <div class="xp-row xp-between xp-top">
-            <p class="xp-note"><?= $archived?'删除只移出管理列表，买家仍可查单，收款和防重记录保留。恢复后可继续处理。':'待付款先查单。仅已收款但漏发的异常订单可核实补发，按下单时套餐发放一次。' ?></p>
+            <p class="xp-note"><?= $archived?'移入回收站后买家仍可查单。永久清理后无法恢复，已发卡密和设备授权保留。':'待付款先查单。仅已收款但漏发的异常订单可核实补发，按下单时套餐发放一次。' ?></p>
             <a href="payments.php?tab=orders&amp;status=review">只看待核对 →</a>
         </div>
+        <?php if ($archived): ?>
+        <p class="xp-note">付款中、待核对、查款中、仍在结算保护期或发卡邮件投递结果未明的订单会保留。请先处理异常，或在保护期结束后重试。</p>
+        <?php if ($purge):
+            $holdLabels=['window'=>'支付或结算保护期内','busy'=>'正在查款','review'=>'待核对、待发放权益或关联异常',
+                'mail'=>'邮件发送中或结果未明','changed'=>'不在回收站'];
+            $count=count($purge['targets']);
+        ?>
+        <form class="xp-strip xp-warning xp-top" id="xp-purge-check" method="post" autocomplete="off">
+            <?= csrfField() ?>
+            <input type="hidden" name="nonce" value="<?= $h($purge['nonce']) ?>">
+            <strong>永久清理确认 · <?= $h($purge['scope']) ?></strong>
+            <p>共 <?= $count+$purge['skipped'] ?> 笔，预计清理 <strong><?= $count ?> 笔（已付款 <?= $purge['paid'] ?> 笔）</strong>，跳过 <?= $purge['skipped'] ?> 笔。</p>
+            <?php if ($purge['holds']): ?>
+            <p>跳过原因：<?php foreach ($purge['holds'] as $reason=>$n): ?><?= $h($holdLabels[$reason]) ?> <?= (int)$n ?> 笔。<?php endforeach; ?></p>
+            <?php endif; ?>
+            <?php if ($purge['numbers']!==null): ?>
+                <details open><summary>已选择的订单</summary>
+                <?php foreach (array_unique($purge['numbers']) as $id): ?>
+                    <code><?= $h($id) ?> · <?= isset($purge['targets'][$id])?'将清理':'跳过' ?></code>
+                <?php endforeach; ?>
+                </details>
+            <?php endif; ?>
+            <?php if ($count): ?>
+                <p>永久删除本站订单、该单操作历史、订单邮箱关联和发卡邮件任务（含待发、失败记录）。买家将无法再查该单、凭该单取卡或重发卡密邮件。本站营收将扣除该单原计入的金额；若邮箱没有其他符合条件的已付款订单，将从群发名单移除。</p>
+                <p>不会退款，也不会删除已发卡密、撤销设备授权或删除邮箱账号。系统保留必要的收款防重摘要。预览有效期 5 分钟，只处理此次核对且状态未变化的订单。</p>
+                <label class="xp-purge-label xp-top"><input type="checkbox" name="verified" value="1" required>我已核对范围和已付款笔数，确认永久清理后无法恢复。</label>
+            <?php endif; ?>
+            <div class="xp-row xp-top">
+                <button class="btn btn-secondary" type="submit" name="action" value="purge_cancel" formnovalidate>返回回收站</button>
+                <?php if ($count): ?><button class="btn btn-danger" type="submit" name="action" value="purge_confirm">确认永久清理 <?= $count ?> 笔</button><?php endif; ?>
+            </div>
+        </form>
+        <?php else: ?>
+            <?php if ($value($_GET,'purge_check')==='1'): ?><p class="xp-strip xp-warning xp-top">清理预览已失效，请重新选择并核对。</p><?php endif; ?>
+            <form class="xp-row xp-top" id="xp-purge-review" method="post" action="<?= $h($binUrl) ?>" autocomplete="off">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="purge_preview">
+                <?php if ($list['items']): ?>
+                    <label class="xp-purge-label"><input type="checkbox" id="xp-purge-page">全选本页</label>
+                    <button type="submit" class="btn btn-sm btn-secondary" name="purge_mode" value="selected">清理勾选订单</button>
+                <?php endif; ?>
+                <button type="submit" class="btn btn-sm btn-danger" name="purge_mode" value="all">清理全部（跨页，忽略筛选）</button>
+                <span class="xp-note">先预览，确认后才会永久删除。</span>
+            </form>
+        <?php endif; ?>
+        <?php endif; ?>
     </div>
     <?php if (!$list['items']): ?>
         <div class="xp-empty"><?= $search || $status ? '没有符合条件的订单。' : '暂无支付订单。' ?></div>
@@ -1257,7 +1466,11 @@ if ($tab === 'settings') {
             ?>
                 <tr>
                     <td data-label="订单号">
+                        <?php if ($archived && !$purge): ?>
+                        <label class="xp-purge-label"><input type="checkbox" form="xp-purge-review" name="numbers[]" value="<?= $h($row['number']) ?>" aria-label="选择订单 <?= $h($row['number']) ?>"><code><?= $h($row['number']) ?></code></label>
+                        <?php else: ?>
                         <code><?= $h($row['number']) ?></code>
+                        <?php endif; ?>
                         <?php if (isset($row['payment_id'])): ?><small>转账备注 · 订单 ID <code><?= $h($row['payment_id']) ?></code></small><?php endif; ?>
                         <small><?= $transfer ? '免挂支付 · ' : '' ?><?= $h($methodLabel) ?></small>
                         <?php if (!$transfer && $row['trade_no']): ?><small>交易号 <code><?= $h($row['trade_no']) ?></code></small><?php endif; ?>
@@ -1345,6 +1558,7 @@ if ($tab === 'settings') {
                             <?php foreach ($operations as $key=>$label): ?>
                             <button type="button" class="xp-op" data-op="<?= $key ?>"><?= $h($label) ?></button>
                             <?php endforeach; ?>
+                            <?php if ($archived && !$purge): ?><button type="submit" class="xp-purge-one" form="xp-purge-review" name="purge_mode" value="<?= $h($row['number']) ?>">永久清理</button><?php endif; ?>
                         </div>
                         <?php endif; ?>
                     </td>
@@ -1386,6 +1600,16 @@ if ($tab === 'settings') {
         <script>
         (() => {
             const $ = id => document.getElementById('xp-'+id);
+            const selectPage=$('purge-page');
+            if (selectPage) {
+                const items=Array.from(document.querySelectorAll('input[form="xp-purge-review"]'));
+                selectPage.addEventListener('change',()=>items.forEach(input=>input.checked=selectPage.checked));
+                for (const input of items) input.addEventListener('change',()=>{
+                    const count=items.filter(item=>item.checked).length;
+                    selectPage.checked=count===items.length;
+                    selectPage.indeterminate=count>0 && count<items.length;
+                });
+            }
             const dialog=$('confirm'), fields=dialog.querySelector('form').elements;
             const copy={
                 archive:['仅移入回收站，可恢复。保留买家查询、已发解锁码、营收和流水记录。','我确认移除这笔订单。'],

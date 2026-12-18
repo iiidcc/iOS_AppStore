@@ -3,14 +3,124 @@ declare(strict_types=1);
 
 require_once __DIR__.'/xgp-mail-layout.php';
 
+// Mirror the application's header, shortcut colors and action buttons in
+// self-contained email HTML. No site CSS, JavaScript or remote fonts needed.
+function xgpMailSiteFrame(string $badge,string $content,string $action,string $url): string
+{
+    return <<<HTML
+<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f4f5f7" style="width:100%;table-layout:fixed;background-color:#f4f5f7;font-family:Arial,Microsoft YaHei,sans-serif;color:#1f2933;">
+  <tr><td align="center" style="padding:18px 10px 20px;">
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;table-layout:fixed;">
+      <tr>
+        <td align="center" bgcolor="#c7e4e5" style="padding:22px 16px;background-color:#c7e4e5;background-image:linear-gradient(135deg,#ff6161,#7afffb);border-radius:24px;color:#1f2933;">
+          <img src="{{logo}}" alt="{{site}}" width="50" height="50" style="display:block;width:50px;height:50px;border:2px solid #ffffff;border-radius:15px;background-color:#ffffff;color:#253c43;font-size:11px;">
+          <p style="margin:10px 0 9px;font-size:23px;line-height:31px;font-weight:700;word-break:break-all;">{{site}}</p>
+          <span style="display:inline-block;padding:4px 15px;font-size:12px;line-height:18px;letter-spacing:1px;font-weight:700;color:#253c43;background-color:#ffffff;border-radius:20px;">$badge</span>
+        </td>
+      </tr>
+      <tr><td height="14" style="height:14px;line-height:14px;font-size:1px;">&nbsp;</td></tr>
+      <tr>
+        <td align="left" bgcolor="#ffffff" style="padding:22px 18px;background-color:#ffffff;border:1px solid #e7eaf0;border-radius:24px;font-size:15px;line-height:25px;color:#475362;word-break:break-word;overflow-wrap:anywhere;">
+$content
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;">
+            <tr><td align="center" bgcolor="#253c43" style="background-color:#253c43;border-radius:24px;">
+              <a href="$url" style="display:block;padding:12px;color:#ffffff;text-decoration:none;font-size:15px;line-height:22px;font-weight:700;">$action &nbsp;→</a>
+            </td></tr>
+          </table>
+        </td>
+      </tr>
+      <tr><td align="center" style="padding:16px 10px 0;font-size:12px;line-height:19px;color:#606b7a;word-break:break-all;">© {{year}} {{site}} &nbsp;·&nbsp; 发送至 {{email}}</td></tr>
+    </table>
+  </td></tr>
+</table>
+HTML;
+}
+
+// All three deliveries use the same visual structure. Only show facts
+// corresponding to the actual source; a grant or a claim is not a payment.
+function xgpMailSiteCard(string $kind): array
+{
+    [$badge,$subject,$heading,$intro,$facts,$guide,$lookup,$url]=match ($kind) {
+        'paid'=>[
+            '购买成功','【{{site}}】{{plan}} 购买成功','请查收你的激活卡密',
+            '{{email_name}}，你好！你的 {{plan}} 已付款，授权从首次激活开始计算。',
+            ['授权套餐'=>'{{plan}}','授权时长'=>'{{days}}','实付金额'=>'{{amount}}','付款时间'=>'{{paid_at}}','订单编号'=>'{{order_no}}'],
+            '复制卡密，在首页填写要授权的设备 UDID。','我的订单 → 购买记录','{{url}}',
+        ],
+        'claim'=>[
+            '活动领取','【{{site}}】{{type}} 领取成功','你的 {{type}} 已领取',
+            '{{email_name}}，你好！请在领取时登记的设备上使用这张卡密。',
+            ['领取活动'=>'{{activity}}','授权时长'=>'{{term}}','领取设备'=>'{{device}}','领取时间'=>'{{claimed_at}}'],
+            '复制卡密，使用领取时填写的 UDID 激活。','我的订单 → 领取记录','{{activate_url}}',
+        ],
+        'grant'=>[
+            '专属发卡','【{{site}}】请查收你的 {{plan}} 卡密','你的卡密已送达',
+            '{{email_name}}，你好！管理员为你发放了 {{plan}}，首次激活时绑定设备并开始计时。',
+            ['授权套餐'=>'{{plan}}','授权时长'=>'{{term}}','发放时间'=>'{{issued_at}}'],
+            '复制卡密，在首页填写要授权的设备 UDID。','我的订单 → 领取记录','{{activate_url}}',
+        ],
+    };
+    $rows='';
+    $text="{{site}} · $badge\n$heading\n$intro\n\n激活卡密：{{card}}\n\n";
+    foreach ($facts as $label=>$value) {
+        $rows.=<<<HTML
+            <tr>
+              <td width="74" valign="top" style="padding:5px 0;color:#606b7a;">$label</td>
+              <td align="right" style="padding:5px 0;color:#1f2933;font-weight:600;word-break:break-all;">$value</td>
+            </tr>
+HTML;
+        $text.="{$label}：{$value}\n";
+    }
+    $help="在「{$lookup}」验证收件邮箱后，可找回或补发原卡。请勿转发此邮件。";
+    $body=<<<HTML
+          <h1 style="margin:0 0 6px;font-size:21px;line-height:30px;color:#1f2933;">$heading</h1>
+          <p style="margin:0 0 16px;">$intro</p>
+          <div style="padding:14px 8px;margin:0 0 12px;background-color:#c7e4e5;background-image:linear-gradient(135deg,#7afffb,#ff6161);border-radius:16px;text-align:center;color:#142731;">
+            <p style="margin:0 0 4px;font-size:13px;line-height:20px;">激活卡密</p>
+            <strong style="display:block;font-size:16px;font-family:Consolas,monospace;line-height:24px;word-break:break-all;">{{card}}</strong>
+          </div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;table-layout:fixed;font-size:14px;line-height:22px;">
+$rows
+          </table>
+          <p style="margin:12px 0 5px;border-top:1px solid #e7eaf0;padding:13px 0 0;font-size:14px;line-height:23px;color:#253c43;">$guide 已激活则无需重复操作。</p>
+          <p style="margin:0 0 17px;font-size:13px;line-height:22px;color:#606b7a;">$help</p>
+HTML;
+    $text.="\n$guide 已激活则无需重复操作。\n前往激活：$url\n\n$help\n收件邮箱：{{email}}";
+    return ['label'=>'站点同款','subject'=>$subject,'body'=>xgpMailSiteFrame($badge,$body,'前往激活',$url),'text'=>$text];
+}
+
+function xgpMailSiteNotice(bool $wrap=false): string
+{
+    $title=$wrap?'__NOTICE_TITLE__':'从应用中心找到你需要的应用';
+    $copy=$wrap?'__NOTICE_COPY__':'{{email_name}}，你好！在应用中心可以按名称搜索应用，打开详情查看版本和更新说明。第一次添加软件源？使用文档里有各个签名工具的订阅步骤。';
+    $body=<<<HTML
+          <p style="margin:0 0 8px;font-size:13px;line-height:20px;color:#606b7a;">{{date}} &nbsp;·&nbsp; {{weekday}}</p>
+          <h1 style="margin:0 0 12px;font-size:21px;line-height:30px;color:#1f2933;">$title</h1>
+          <p style="margin:0 0 20px;line-height:26px;">$copy</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;table-layout:fixed;">
+            <tr>
+              <td width="50%" align="center" style="padding:0 5px 14px 0;">
+                <a href="{{apps_url}}" style="display:block;padding:12px 4px;border-radius:14px;background-color:#c7e4e5;background-image:linear-gradient(135deg,#7afffb,#ff6161);color:#142731;font-weight:700;font-size:14px;text-decoration:none;">应用中心 &nbsp;↗</a>
+              </td>
+              <td width="50%" align="center" style="padding:0 0 14px 5px;">
+                <a href="{{docs_url}}" style="display:block;padding:12px 4px;border-radius:14px;background-color:#c7e4e5;background-image:linear-gradient(135deg,#7afffb,#ff6161);color:#142731;font-weight:700;font-size:14px;text-decoration:none;">使用文档 &nbsp;↗</a>
+              </td>
+            </tr>
+          </table>
+HTML;
+    return xgpMailSiteFrame('站点公告',$body,'访问站点首页','{{url}}');
+}
+
 /**
  * Built-in copy only. The editor receives independent HTML and text drafts.
  * The normal mail renderer resolves {{...}} for each recipient at delivery.
  */
-function xgpMailPresets(bool $notice): array
+function xgpMailPresets(bool $notice, bool $claim = false, bool $grant = false): array
 {
-    $wrap = static function (string $tag, string $bg, string $ink, string $accent, string $content, bool $center = false) use ($notice): string {
-        $action = $notice ? '访问站点首页' : '去首页激活';
+    $activate = !$notice && ($claim || $grant);
+    $wrap = static function (string $tag, string $bg, string $ink, string $accent, string $content, bool $center = false) use ($notice,$activate): string {
+        $action = $notice ? '访问站点首页' : ($activate ? '前往激活' : '去首页激活');
+        $destination = $activate ? '{{activate_url}}' : '{{url}}';
         $logo = '<img src="{{logo}}" alt="{{site}}" width="38" height="38" style="display:block;width:38px;height:38px;border-radius:10px;background-color:#ffffff;color:#253350;font-size:10px;">';
         $heading = $center ? <<<HTML
           <td align="center" bgcolor="$ink" style="padding:24px 20px 20px;background-color:$ink;border-radius:16px 16px 0 0;color:#ffffff;">
@@ -45,7 +155,7 @@ $content
             <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;margin:22px 0 0;">
               <tr>
                 <td align="center" bgcolor="$accent" style="border-radius:10px;background-color:$accent;">
-                  <a href="{{url}}" style="display:block;color:#ffffff;font-size:15px;font-weight:700;line-height:22px;padding:13px 12px;text-decoration:none;">$action &nbsp;→</a>
+                  <a href="$destination" style="display:block;color:#ffffff;font-size:15px;font-weight:700;line-height:22px;padding:13px 12px;text-decoration:none;">$action &nbsp;→</a>
                 </td>
               </tr>
             </table>
@@ -60,6 +170,102 @@ $content
 </table>
 HTML;
     };
+
+    if ($grant && !$notice) {
+        $details = <<<'HTML'
+            <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;font-size:14px;line-height:22px;">
+              <tr><td width="76" valign="top" style="padding:5px 0;color:#64748b;">授权套餐</td><td align="right" style="padding:5px 0;font-weight:700;word-break:break-all;">{{plan}}</td></tr>
+              <tr><td valign="top" style="padding:5px 0;color:#64748b;">授权时长</td><td align="right" style="padding:5px 0;font-weight:700;">{{term}}</td></tr>
+              <tr><td valign="top" style="padding:5px 0;color:#64748b;">发放时间</td><td align="right" style="padding:5px 0;">{{issued_at}}</td></tr>
+            </table>
+HTML;
+        $guide = '复制卡密，前往激活页填写要授权的设备 UDID。授权从首次激活开始，已激活则无需重复操作。';
+        $lookup = '验证收件邮箱后，可在「我的订单 → 领取记录」找回或补发卡密。请勿转发这封邮件。';
+        $help = '<p style="margin:16px 0 0;padding:16px 0 0;border-top:1px solid #e2e8f0;font-size:14px;line-height:23px;">'.$guide.'</p>'
+            .'<p style="margin:8px 0 0;font-size:13px;line-height:21px;color:#52637b;">'.$lookup.'</p>';
+        $mist = <<<'HTML'
+            <h1 style="margin:0 0 8px;font-size:23px;line-height:32px;color:#203764;">你的卡密已送达</h1>
+            <p style="margin:0 0 16px;">{{email_name}}，你好！这是 {{site}} 为你发放的卡密。</p>
+            <div style="margin:0 0 16px;padding:16px;border-left:4px solid #3459b7;border-radius:8px;background-color:#eef3ff;">
+              <span style="font-size:13px;line-height:20px;color:#3655a0;">激活卡密</span>
+              <strong style="display:block;margin-top:4px;font-size:20px;line-height:28px;font-family:Consolas,monospace;word-break:break-all;color:#173563;">{{card}}</strong>
+            </div>
+HTML;
+        $leaf = <<<'HTML'
+            <div style="margin:0 0 16px;background-color:#f1faf6;border:1px solid #cce6dc;border-radius:12px;text-align:center;">
+              <h1 style="margin:0;padding:14px 10px;font-size:18px;line-height:26px;color:#105343;border-bottom:1px dashed #98c7b8;">请查收你的激活卡密</h1>
+              <div style="padding:20px 14px;font-size:20px;line-height:28px;font-family:Consolas,monospace;font-weight:700;word-break:break-all;color:#075244;">{{card}}</div>
+            </div>
+HTML;
+        $text = "\n\n卡密：{{card}}\n授权套餐：{{plan}}\n授权时长：{{term}}\n发放时间：{{issued_at}}\n\n".$guide."\n前往激活：{{activate_url}}\n\n".$lookup."\n{{site}} · 收件邮箱 {{email}}";
+        return [
+            'mist'=>[
+                'label'=>'雾蓝信笺','subject'=>'【{{site}}】请查收你的 {{plan}} 卡密',
+                'body'=>$wrap('卡密发放','#eaf0fc','#203764','#3459b7',$mist.$details.$help),
+                'text'=>'{{email_name}}，你好！这是 {{site}} 为你发放的卡密。'.$text,
+            ],
+            'leaf'=>[
+                'label'=>'松青礼卡','subject'=>'{{site}} · 你的激活卡密已送达',
+                'body'=>$wrap('专属礼卡','#e9f5f0','#104c40','#08715d',$leaf.$details.$help,true),
+                'text'=>'请查收你的激活卡密。'.$text,
+            ],
+            'site'=>xgpMailSiteCard('grant'),
+        ];
+    }
+
+    if ($claim && !$notice) {
+        $details = <<<'HTML'
+            <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;font-size:14px;line-height:22px;">
+              <tr><td width="76" valign="top" style="padding:5px 0;color:#64748b;">领取活动</td><td align="right" style="padding:5px 0;font-weight:700;">{{activity}}</td></tr>
+              <tr><td valign="top" style="padding:5px 0;color:#64748b;">领取设备</td><td align="right" style="padding:5px 0;word-break:break-all;">{{device}}</td></tr>
+              <tr><td valign="top" style="padding:5px 0;color:#64748b;">领取时间</td><td align="right" style="padding:5px 0;">{{claimed_at}}</td></tr>
+            </table>
+HTML;
+        $help = '<p style="margin:16px 0 0;color:#52637b;font-size:13px;line-height:22px;">请使用领取时登记的设备激活。授权从首次激活时开始，已激活则无需重复操作。请勿转发卡密。</p>';
+        $jade = <<<'HTML'
+            <h1 style="margin:0 0 8px;font-size:23px;line-height:32px;color:#07484a;">卡密领取成功</h1>
+            <p style="margin:0 0 18px;">{{email_name}}，你好！你的 {{type}} 已领取，请保存好下方卡密。</p>
+            <div style="padding:16px 18px;margin:0 0 16px;border-left:4px solid #00796f;border-radius:8px;background-color:#edf9f6;">
+              <span style="font-size:13px;color:#236961;">授权时长 · {{term}}</span>
+              <strong style="display:block;margin-top:4px;color:#07484a;font-size:21px;line-height:30px;font-family:Consolas,monospace;word-break:break-all;">{{card}}</strong>
+            </div>
+HTML;
+        $ticket = <<<'HTML'
+            <div style="margin:0 0 18px;background-color:#eff4ff;border:1px solid #d1def6;border-radius:14px;text-align:center;">
+              <div style="padding:17px 12px;border-bottom:2px dashed #b6cbee;">
+                <span style="letter-spacing:2px;color:#44679e;font-size:13px;">领取成功</span>
+                <h1 style="margin:4px 0 0;color:#182f60;font-size:21px;line-height:30px;">{{type}} · {{term}}</h1>
+              </div>
+              <div style="padding:18px 14px;">
+                <strong style="font-family:Consolas,monospace;color:#234989;word-break:break-all;font-size:21px;line-height:30px;">{{card}}</strong>
+              </div>
+            </div>
+HTML;
+        $brief = <<<'HTML'
+            <h1 style="margin:0 0 15px;font-size:21px;line-height:30px;color:#603016;">已领取 {{type}}</h1>
+            <p style="margin:0 0 6px;color:#895023;">激活卡密 · {{term}}</p>
+            <p style="margin:0 0 14px;padding:0 0 16px;border-bottom:1px solid #f2dcc3;font-family:Consolas,monospace;color:#603016;font-weight:700;word-break:break-all;font-size:19px;line-height:28px;">{{card}}</p>
+HTML;
+        $text = "\n\n卡密：{{card}}\n授权时长：{{term}}\n领取活动：{{activity}}\n领取设备：{{device}}\n领取时间：{{claimed_at}}\n\n请使用领取时登记的设备激活。授权从首次激活时开始，已激活则无需重复操作。请勿转发卡密。\n前往激活：{{activate_url}}\n{{site}} · 收件邮箱 {{email}}";
+        return [
+            'jade'=>[
+                'label'=>'青瓷礼卡','subject'=>'【{{site}}】{{type}} 领取成功',
+                'body'=>$wrap('活动领卡','#e5f5f1','#07484a','#00796f',$jade.$details.$help),
+                'text'=>"{{email_name}}，你好！你的 {{type}} 已领取。".$text,
+            ],
+            'ticket'=>[
+                'label'=>'深蓝票券','subject'=>'{{site}} · 请查收你的 {{type}} 领取凭证',
+                'body'=>$wrap('领取凭证','#edf2fc','#182f60','#285ab6',$ticket.$details.$help,true),
+                'text'=>'{{site}} · {{type}} 领取凭证'.$text,
+            ],
+            'brief'=>[
+                'label'=>'琥珀简报','subject'=>'【{{site}}】已领取 {{type}} · 激活信息',
+                'body'=>$wrap('领取详情','#fff4e7','#603016','#99500d',$brief.$details.$help),
+                'text'=>'已领取 {{type}}，请核对以下信息。'.$text,
+            ],
+            'site'=>xgpMailSiteCard('claim'),
+        ];
+    }
 
     if (!$notice) {
         $simple = <<<'HTML'
@@ -110,13 +316,14 @@ HTML;
                 'body'=>$wrap('激活凭证','#eeeafd','#352a69','#5b3dc9',$modern,true),
                 'text'=>"{{site}} · 激活凭证\n{{plan}} / {{days}}\n\n{{card}}\n\n仅供本人使用，请勿分享卡密。\n实付金额：{{amount}}\n支付时间：{{paid_at}}\n订单编号：{{order_no}}\n收件邮箱：{{email}}\n\n去首页激活：{{url}}",
             ],
+            'site'=>xgpMailSiteCard('paid'),
         ];
     }
 
     $news = <<<'HTML'
             <p style="margin:0 0 8px;color:#536b9b;font-size:13px;line-height:20px;">{{date}}　·　{{weekday}}</p>
             <h1 style="margin:0 0 16px;font-size:24px;line-height:33px;color:#193667;">来自 {{site}} 的一封信</h1>
-            <p style="margin:0 0 14px;">{{email_name}}，你好！感谢你订阅我们的站点通知。</p>
+            <p style="margin:0 0 14px;">{{email_name}}，你好！感谢你使用 {{site}}。</p>
             <p style="margin:0 0 20px;">这封信为你整理了两个常用入口。想找一款应用，或是第一次添加软件源时，可以从这里开始。</p>
             <div style="padding:16px 18px;border-left:4px solid #285ab6;background-color:#eef4ff;border-radius:6px;">
               <a href="{{apps_url}}" style="font-weight:700;color:#214c9b;text-decoration:none;">应用中心 →</a>
@@ -154,7 +361,7 @@ HTML;
     $event = <<<'HTML'
             <div style="text-align:center;background-color:#fff1f4;border:1px solid #f4cfda;border-radius:14px;">
               <div style="padding:21px 16px;border-bottom:2px dashed #e8b7c8;">
-                <span style="color:#a72f57;font-size:13px;letter-spacing:2px;">订阅用户邀请函</span>
+                <span style="color:#a72f57;font-size:13px;letter-spacing:2px;">用户邀请函</span>
                 <h1 style="margin:7px 0 0;color:#76203e;font-size:23px;line-height:32px;">来看看站内活动</h1>
               </div>
               <div style="padding:19px 16px 22px;">
@@ -186,7 +393,7 @@ HTML;
             'label'=>'站点公告',
             'subject'=>'【{{site}}】站点公告 · {{date}}',
             'body'=>$wrap('站点公告','#eaf1fc','#193667','#285ab6',$news),
-            'text'=>"{{email_name}}，你好！\n感谢你订阅 {{site}} 的通知。以下是两个常用入口：\n\n应用中心：{{apps_url}}\n使用文档：{{docs_url}}\n\n访问站点首页：{{url}}\n{{date}} · {{weekday}}",
+            'text'=>"{{email_name}}，你好！\n感谢你使用 {{site}}。以下是两个常用入口：\n\n应用中心：{{apps_url}}\n使用文档：{{docs_url}}\n\n访问站点首页：{{url}}\n{{date}} · {{weekday}}",
         ],
         'update' => [
             'label'=>'应用更新',
@@ -211,6 +418,12 @@ HTML;
             'subject'=>'【{{site}}】使用指南 · 三步添加软件源',
             'body'=>$wrap('使用指南','#e5f3fc','#123d61','#096b9b',$tips),
             'text'=>"{{email_name}}，你好！\n1. 在手机浏览器中打开 {{site}} 首页，找到「添加软件源」。\n2. 选择已安装的签名工具，按提示确认添加。\n3. 在工具里刷新订阅列表，浏览应用。\n\n站点首页：{{url}}\n使用文档：{{docs_url}}",
+        ],
+        'site'=>[
+            'label'=>'站点同款',
+            'subject'=>'【{{site}}】应用中心与订阅指南',
+            'body'=>xgpMailSiteNotice(),
+            'text'=>"{{site}} · 站点公告\n{{date}} · {{weekday}}\n\n{{email_name}}，你好！\n在应用中心可以按名称搜索应用，打开详情查看版本和更新说明。第一次添加软件源？使用文档里有各个签名工具的订阅步骤。\n\n应用中心：{{apps_url}}\n使用文档：{{docs_url}}\n站点首页：{{url}}",
         ],
     ];
 }

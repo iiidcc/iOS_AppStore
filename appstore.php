@@ -641,87 +641,22 @@ function returnUnauthorizedSource($siteConfig, $deviceId = 'unknown') {
  * 处理卡密解锁
  */
 function handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig) {
+    // Keep the feed's code/msg contract, but share the web/API transaction and eligibility checks.
     try {
-        // 如果没有提供 device_id，使用 udid 作为设备标识
-        if (empty($deviceId)) {
-            $deviceId = $udid;
-        }
-        
-        $cardKey = $db->fetch("SELECT * FROM " . $db->getTable('card_keys') . " WHERE card_key = ? ORDER BY id DESC LIMIT 1", [$kcode]);
-        if ($cardKey) {
-            if ($cardKey['status'] == 1) {
-                // 卡密已使用，检查是否是同一设备
-                if ($cardKey['bind_device_id'] == $deviceId) {
-                    // 同一设备，返回成功
-                    echo json_encode(['code' => 0, 'msg' => 'ok，解锁成功'], JSON_UNESCAPED_UNICODE);
-                    return;
-                }
-                xgpMonitorEvent($db, $udid, '激活失败');
-                echo json_encode(['code' => 0, 'msg' => '解锁码已使用'], JSON_UNESCAPED_UNICODE);
-                return;
-            } else {
-                // 清理该设备已到期的卡密
-                $existingCards = $db->fetchAll("SELECT * FROM " . $db->getTable('card_keys') . " WHERE bind_device_id = ?", [$deviceId]);
-                foreach ($existingCards as $existing) {
-                    if ($existing['expire_time'] && strtotime($existing['expire_time']) < time()) {
-                        $db->delete('card_keys', "id = ?", [$existing['id']]);
-                    }
-                }
-                
-                // 计算到期时间 - 永久卡设为2099-12-31
-                $now = time();
-                if ($cardKey['card_type'] == 4) {
-                    $expireTime = '2099-12-31 23:59:59';
-                } else {
-                    $expireDays = $cardKey['expire_days'] ?? 30;
-                    // 确保 expire_days 是有效的数字
-                    if (empty($expireDays) || !is_numeric($expireDays) || $expireDays <= 0) {
-                        $expireDays = 30;
-                    }
-                    $expireTime = date('Y-m-d H:i:s', $now + (intval($expireDays) * 86400));
-                }
-                
-                // 更新卡密
-                $db->update('card_keys', [
-                    'status' => 1,
-                    'bind_device_id' => $deviceId,
-                    'use_time' => date('Y-m-d H:i:s', $now),
-                    'expire_time' => $expireTime
-                ], "id = ?", [$cardKey['id']]);
-                
-                // 更新或创建设备
-                $device = $db->fetch("SELECT id FROM " . $db->getTable('devices') . " WHERE device_id = ? LIMIT 1", [$deviceId]);
-                if ($device) {
-                    $db->update('devices', [
-                        'card_key' => $kcode,
-                        'bind_time' => date('Y-m-d H:i:s', $now),
-                        'expire_time' => $expireTime,
-                        'status' => 1
-                    ], "id = ?", [$device['id']]);
-                } else {
-                    $db->insert('devices', [
-                        'device_id' => $deviceId,
-                        'card_key' => $kcode,
-                        'bind_time' => date('Y-m-d H:i:s', $now),
-                        'expire_time' => $expireTime,
-                        'status' => 1,
-                        'create_time' => date('Y-m-d H:i:s', $now)
-                    ]);
-                }
-                
-                // 解锁成功，返回成功状态
-                echo json_encode(['code' => 0, 'msg' => 'ok，解锁成功'], JSON_UNESCAPED_UNICODE);
-                return;
-            }
-        } else {
-            xgpMonitorEvent($db, $udid, '激活失败');
-            echo json_encode(['code' => 0, 'msg' => '解锁码不存在'], JSON_UNESCAPED_UNICODE);
-            return;
-        }
-    } catch (Exception $e) {
-        echo json_encode(['code' => -1, 'msg' => '系统错误: ' . $e->getMessage()], JSON_UNESCAPED_UNICODE);
-        return;
+        require_once __DIR__ . '/includes/class.cardkey.php';
+        $result = (new CardKey())->activate($kcode, $deviceId ?: $udid, $udid);
+        $code = $result['code'] >= 500 ? -1 : 0;
+        $message = match ($result['code']) {
+            200 => 'ok，解锁成功',
+            400 => '解锁码已使用',
+            404 => $result['message'] === '卡密不存在' ? '解锁码不存在' : $result['message'],
+            default => $result['message']
+        };
+    } catch (Throwable $e) {
+        $code = -1;
+        $message = '系统错误，请稍后重试';
     }
+    echo json_encode(['code' => $code, 'msg' => $message], JSON_UNESCAPED_UNICODE);
 }
 
 /**

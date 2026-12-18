@@ -387,7 +387,8 @@
     }
     if (devicePanel) {
         $('device-mode').addEventListener('click',()=>{if (!busy && !deviceView) openHistory(false,true);});
-        $('order-mode').addEventListener('click',()=>{if (!busy && (deviceView || sandboxHistory)) openHistory();});
+        $('order-mode').addEventListener('click',()=>{if (!busy && (deviceView || claimView || sandboxHistory)) openHistory();});
+        $('claim-mode')?.addEventListener('click',()=>{if (!busy && !claimView) openHistory(false,false,true);});
         $('device-query').addEventListener('input',resetDevice);
         $('device-form').addEventListener('submit',async event=>{
             event.preventDefault();
@@ -417,14 +418,93 @@
         });
     }
     let listVersion=0, listTimer, listSnapshot='', sandboxHistory=false;
+    const claims=!liveTest && $('claim-records');
+    let claimView=false, claimPage=1;
+    function claimNode(tag,text,style) {
+        const node=document.createElement(tag);
+        if (text) node.textContent=text;
+        if (style) node.className=style;
+        if (tag==='button') node.type='button';
+        return node;
+    }
+    function claimRow(item,pending) {
+        const row=claimNode('article');
+        const title=claimNode('h3',item.name || '活动领卡');
+        title.append(claimNode('span',item.status));
+        const note=claimNode('p',[item.type,item.term,item.time].filter(Boolean).join(' · '));
+        row.append(title,note);
+        if (item.card) row.append(claimNode('code',item.card));
+        const actions=claimNode('div','','claim-actions');
+        actions.append(claimNode('small',item.device?'设备 '+item.device:(item.origin==='grant'?'首次激活时绑定设备':'')));
+        const msg=claimNode('p','','claim-feedback');
+        msg.setAttribute('role','status');
+        const currentRow=()=>lookup.open && pending===listVersion && row.isConnected;
+        if (item.card) {
+            const copyButton=claimNode('button','复制卡密','claim-copy');
+            copyButton.onclick=async()=>{
+                if (!currentRow()) return;
+                try {
+                    await navigator.clipboard.writeText(item.card);
+                    if (currentRow()) msg.textContent='卡密已复制。';
+                } catch {
+                    if (currentRow()) msg.textContent='请长按或选中上方卡密复制。';
+                }
+            };
+            actions.append(copyButton);
+        }
+        if (item.card && item.resend) {
+            const send=claimNode('button','补发邮件','claim-resend');
+            send.onclick=async()=>{
+                if (send.disabled || !currentRow() || !identity?.verified) return;
+                send.disabled=true;
+                msg.textContent='正在申请补发…';
+                try {
+                    await call('mail_claim_resend',{ref:item.ref});
+                    if (currentRow()) msg.textContent='已提交补发请求，请稍后查收邮件。';
+                } catch(err) {
+                    if (currentRow()) {
+                        msg.textContent=err instanceof TypeError || err instanceof SyntaxError
+                            ? '连接中断，请先查看收件箱，稍后再试。' : err.message;
+                        send.disabled=false;
+                    }
+                }
+            };
+            actions.append(send);
+        }
+        row.append(actions,msg);
+        return row;
+    }
+    function renderClaims({items,page,pages,total},pending) {
+        claimPage=page;
+        $('history-info').textContent=items.length?'':'此邮箱暂无领取或手动发卡记录。未绑定邮箱的旧卡请联系站长核对。';
+        claims.replaceChildren(...items.map(item=>claimRow(item,pending)));
+        if (pages<2) return;
+        const pager=claimNode('div','','claim-pager');
+        const button=(text,next)=>{
+            const node=claimNode('button',text);
+            node.disabled=next<1 || next>pages;
+            node.onclick=()=>{
+                if (pending!==listVersion || !lookup.open) return;
+                claimPage=next;
+                lookup.scrollTop=0;
+                loadHistory();
+            };
+            return node;
+        };
+        pager.append(button('上一页',page-1),claimNode('span',page+' / '+pages+' · 共 '+total+' 张'),button('下一页',page+1));
+        claims.append(pager);
+    }
     function stopHistory() {
         ++listVersion;
         clearTimeout(listTimer);
+        // Never leave old codes on screen during a mailbox change or a reload.
+        if (claims) claims.replaceChildren();
     }
     function resetHistory() {
         stopHistory();
         resetDevice();
         listSnapshot='';
+        claimPage=1;
         $('history').replaceChildren();
         $('history-info').textContent=$('recover-error').textContent='';
         $('history-refresh').disabled=false;
@@ -442,6 +522,11 @@
         $('history-refresh').disabled=true;
         if (!listSnapshot) $('history-info').textContent='正在查询…';
         try {
+            if (claimView) {
+                const result=await call('mail_claim_history',{page:claimPage});
+                if (pending===listVersion && lookup.open) renderClaims(result,pending);
+                return;
+            }
             const {items}=await call('history',liveTest?{}:{scope:sandboxHistory?'sandbox':'email'});
             if (pending!==listVersion || !lookup.open) return;
             const snapshot=JSON.stringify(items);
@@ -459,14 +544,21 @@
             if (pending===listVersion) $('history-refresh').disabled=false;
         }
     }
-    function openHistory(sandbox=false,device=false) {
+    function openHistory(sandbox=false,device=false,claimed=false) {
         resetHistory();
         deviceView=!!devicePanel && device;
-        sandboxHistory=!!sandboxSwitch && !deviceView && !!sandbox;
+        claimView=!!claims && !deviceView && claimed;
+        sandboxHistory=!!sandboxSwitch && !deviceView && !claimView && !!sandbox;
         if (devicePanel) {
             devicePanel.hidden=!deviceView;
             $('device-mode').setAttribute('aria-pressed',String(deviceView));
-            $('order-mode').setAttribute('aria-pressed',String(!deviceView));
+            $('order-mode').setAttribute('aria-pressed',String(!deviceView && !claimView));
+            if (claims) {
+                $('claim-mode').setAttribute('aria-pressed',String(claimView));
+                $('mail-lookup-label').textContent=claimView?'验证收卡邮箱':'验证下单邮箱';
+                $('mail-tip').hidden=claimView;
+                $('claim-tip').hidden=!claimView;
+            }
             $('mail-lookup').hidden=deviceView || sandboxHistory;
             lookup.querySelector('.history-tools').hidden=deviceView;
             if (deviceView && !$('device-query').value) {
@@ -478,7 +570,7 @@
             }
         }
         if (sandboxSwitch) {
-            sandboxSwitch.hidden=deviceView;
+            sandboxSwitch.hidden=deviceView || claimView;
             sandboxSwitch.textContent=sandboxHistory?'返回邮箱订单':'查看会话沙箱订单';
         }
         if (!lookup.open) lookup.showModal();
@@ -829,18 +921,16 @@
         }
         $('error').textContent='';
         busy=true;
-        const controls=[create,...methods,...document.querySelectorAll('input[name=plan],#mail-checkout input[name=news]')];
+        const controls=[create,...methods,...document.querySelectorAll('input[name=plan]')];
         for (const input of controls) input.disabled=true;
         $('create-label').textContent='正在创建订单…';
         try {
             if (!draft) draft=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-            const subscribe=identity?.subscribe() || '0';
             const result=await call('create',{
                 attempt:draft,plan:pick.value,quote:pick.dataset.quote,
                 ...(catalogMode(method) ? {confirm_price:pick.dataset.cents} : {}),
-                pay_method:method.value,policy:method.dataset.policy,subscribe
+                pay_method:method.value,policy:method.dataset.policy
             });
-            if (result.mail && subscribe==='1') identity?.subscribed();
             draft=null;
             show(result);
         } catch(err) {
@@ -939,7 +1029,10 @@
         finally { $('activate').disabled=false; }
     });
     const openNumber=history.state?.xgpCheckout;
-    if (devicePanel && window.location?.hash==='#device') {
+    if (claims && window.location?.hash==='#claims') {
+        history.replaceState(history.state,'',location.pathname+location.search);
+        openHistory(false,false,true);
+    } else if (devicePanel && window.location?.hash==='#device') {
         history.replaceState(history.state,'',location.pathname+location.search);
         openHistory(false,true);
     } else if ((liveTest ? /^T[0-9A-F]{31}$/ : /^[0-9A-F]{32}$/).test(openNumber)) {

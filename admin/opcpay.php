@@ -14,9 +14,8 @@ require_once __DIR__ . '/../includes/xgp-opcpay.php';
 $db = Database::getInstance();
 $h = static fn($v): string => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $input = static fn(string $key): string => is_string($_POST[$key] ?? null) ? trim($_POST[$key]) : '';
-$periods = ['MONTH'=>'月包', 'QUARTER'=>'季包', 'YEAR'=>'年包'];
-$label = static function (array $offer) use ($periods): string {
-    $period = $periods[$offer['period']] ?? '时长包';
+$label = static function (array $offer): string {
+    $period = xgpOpcDuration($offer)['label'] ?? '时长包';
     $name = trim((string)$offer['name']);
     return $period . ($name !== '' && $name !== $period ? ' · '.$name : '');
 };
@@ -39,7 +38,6 @@ try {
         redirectAfterPost('opcpay.php', '已停用一人付，未切换其他支付渠道。');
     }
     if ($isPost && $action === 'connect') {
-        if ($enabled) throw new InvalidArgumentException('请先停用一人付，再重新读取套餐或更换 API Key。');
         if (!is_string($_POST['api_key'] ?? '') || (!$hasKey && $input('api_key') === '')) {
             throw new InvalidArgumentException('请填写一人付项目 API Key。');
         }
@@ -51,8 +49,8 @@ try {
             unset($_POST['api_key']);
         }
         $connecting = false;
-        logOperation('一人付', '获取一人付套餐，渠道保持停用');
-        redirectAfterPost('opcpay.php', '套餐读取成功，一人付尚未启用。请核对价格并关联本站套餐。');
+        logOperation('一人付', '读取平台时长包，渠道开关未变');
+        redirectAfterPost('opcpay.php', '套餐读取成功，开关未变。请核对自动匹配的项目，保存后新关联才生效。');
     }
     $private = xgpPayPrivate($db);
     $onsite = !$private && (bool)xgpPayAvailable($db, false);
@@ -60,16 +58,10 @@ try {
     $plans = xgpPayPlans($db, false);
     $offers = [];
     foreach ($cfg['offers'] as $offer) {
-        if (isset($periods[$offer['period']]) && (string)$offer['sku'] !== '') $offers[$offer['sku']] = $offer;
+        if (xgpOpcDuration($offer) && (string)$offer['sku'] !== '') $offers[$offer['sku']] = $offer;
     }
-    $choices = [];
-    foreach ($plans as $plan) {
-        if ($plan['days'] <= 0) continue;
-        foreach ($offers as $sku=>$offer) {
-            if (xgpOpcMatches($plan,$offer)) $choices[$plan['id']][(string)$sku] = $offer;
-        }
-    }
-    $stamp = hash('sha256', serialize([$enabled, $private, $onsite, $mail, $plans, $offers, $cfg['mapping'], $cfg['name'], $cfg['description']]));
+    ['choices'=>$choices,'suggestions'=>$suggestions,'hints'=>$hints] = xgpOpcCandidates($plans,$cfg);
+    $stamp = hash('sha256', serialize([$private, $onsite, $mail, $plans, $cfg]));
     if ($isPost) {
         if ($action !== 'save' || !$hasKey) throw new InvalidArgumentException('请先读取一人付套餐。');
         if (!hash_equals($stamp, $input('catalog'))) throw new InvalidArgumentException('配置或套餐已有变化，请刷新并重新核对。');
@@ -91,15 +83,15 @@ try {
             $mapping[$id] = $sku;
         }
         if ($enable && !$mapping) throw new InvalidArgumentException('请至少关联一个同价的时长套餐。');
-        xgpOpcSave($db, $enable, $mapping, $input('name'), $input('description'));
+        xgpOpcSave($db, $enable, $mapping, $input('name'), $input('description'), $cfg);
         logOperation('一人付', ($enable ? '启用' : '停用状态保存').'，关联 '.count($mapping).' 个套餐');
         $message = !$enable ? '关联设置已保存，一人付仍为停用。' : '一人付已启用，符合条件的套餐可使用该渠道。';
         redirectAfterPost('opcpay.php', $message);
     }
 } catch (Throwable $e) {
     if ($isPost) {
-        $message = $connecting ? '未能读取套餐。请核对一人付项目密钥、时长包权限及服务器网络。'
-            : ($e instanceof InvalidArgumentException ? $e->getMessage() : '操作未完成，请刷新后核对一人付设置。');
+        $message = $e instanceof InvalidArgumentException ? $e->getMessage()
+            : ($connecting ? '未能读取套餐。原设置已保留，请核对项目配置及网络。' : '操作未完成，请刷新后核对一人付设置。');
         redirectAfterPost('opcpay.php', $message, 'danger');
     }
     $warning = '暂时无法读取一人付设置，请检查本地支付配置及数据库权限。';
@@ -138,7 +130,11 @@ renderHeader('支付管理', 'payments', 'opcpay');
         <div class="oc-block">
             <div class="oc-row"><h3>连接项目</h3><span class="oc-tag"><?= $hasKey ? '已保存密钥' : '尚未连接' ?></span></div>
             <?php if ($enabled): ?>
-                <p>渠道启用期间使用已保存的套餐。重新读取套餐或更换 API Key 前，请先停用一人付。</p>
+                <p>刷新只读取当前项目的套餐，保留已有有效关联和收款开关，不会创建订单。更换项目需先停用一人付。</p>
+                <form method="post" class="oc-entry">
+                    <?= csrfField() ?><input type="hidden" name="action" value="connect">
+                    <button type="submit" class="btn btn-secondary">刷新套餐</button>
+                </form>
             <?php else: ?>
                 <p>点击「读取套餐」只查询平台信息，不创建付款订单。成功后在本站保存连接信息，不会自动开启收款。</p>
                 <form method="post" autocomplete="off" class="oc-entry">
@@ -159,7 +155,7 @@ renderHeader('支付管理', 'payments', 'opcpay');
                     <?php endforeach; ?>
                 </div>
             <?php elseif ($hasKey): ?>
-                <p class="oc-note">当前没有可关联的月包、季包或年包。</p>
+                <p class="oc-note">当前没有可识别的人民币固定时长包，请重新读取套餐。</p>
             <?php endif; ?>
         </div>
     </section>
@@ -169,7 +165,7 @@ renderHeader('支付管理', 'payments', 'opcpay');
         <input type="hidden" name="catalog" value="<?= $h($stamp) ?>">
         <div class="oc-block">
             <div class="oc-between"><h3>套餐关联</h3><a href="payments.php?tab=products">管理本站套餐 →</a></div>
-            <p>仅可关联同价、同周期的套餐：月包 28–31 天、季包 89–92 天、年包 365–366 天。永久卡及未关联套餐不显示一人付。</p>
+            <p>按平台返回的价格和时长一对一匹配，不依赖套餐名称。仅唯一匹配的在售套餐会自动选中；有多个匹配项时请手动选择。保存后生效。</p>
             <?php if (!$plans): ?>
                 <p class="oc-note">暂无本站套餐，请先前往套餐管理添加。</p>
             <?php else: ?>
@@ -177,8 +173,9 @@ renderHeader('支付管理', 'payments', 'opcpay');
                 <?php foreach ($plans as $plan):
                     $id = $plan['id'];
                     $available = $choices[$id] ?? [];
-                    $selected = (string)($cfg['mapping'][$id] ?? '');
-                    $invalid = $selected !== '' && !isset($available[$selected]);
+                    $selected = (string)($cfg['mapping'][$id] ?? $suggestions[$id] ?? '');
+                    $invalid = isset($cfg['mapping'][$id]) && (!isset($available[$selected]) ||
+                        ($cfg['bindings'][$id] ?? '') !== xgpPayPlanQuote($plan));
                 ?>
                     <div class="oc-line">
                         <div><strong><?= $h($plan['name']) ?></strong>
@@ -193,8 +190,11 @@ renderHeader('支付管理', 'payments', 'opcpay');
                                         <option value="<?= $h($sku) ?>"<?= (string)$sku===$selected ? ' selected' : '' ?>><?= $h($label($offer)) ?> · ¥<?= $h(xgpPayMoney((int)$offer['cents'])) ?></option>
                                     <?php endforeach; ?>
                                 </select>
-                            <?php else: ?>
-                                <small><?= $plan['days'] === 0 ? '永久卡不支持' : '没有同价且同周期的套餐' ?></small>
+                            <?php endif; ?>
+                            <?php if (isset($suggestions[$id])): ?>
+                                <small class="oc-ok">已自动匹配 · 保存后生效</small>
+                            <?php elseif (isset($hints[$id])): ?>
+                                <small><?= $h($hints[$id]) ?></small>
                             <?php endif; ?>
                             <?php if ($invalid): ?><small class="oc-check">原关联已失效，请重新核对后保存。</small><?php endif; ?>
                         </div>

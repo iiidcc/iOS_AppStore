@@ -110,7 +110,7 @@ if ($noticeTab) {
         $noticeMode = $_POST['announcement_mode'];
         $noticeOn = $_POST['announcement_enabled'] === '1';
         // An editor tab opened before an upgrade may not have the new fields.
-        $visual = xgpNoticeNormalize($_POST['visual'] + $visual);
+        $visual = xgpNoticeEdited($visual, $_POST['visual']);
         // Preserve the exact saved HTML when the browser only normalized newlines.
         if (str_replace(["\r\n", "\r"], "\n", $_POST['announcement']) !== str_replace(["\r\n", "\r"], "\n", $noticeHtml)) {
             $noticeHtml = $_POST['announcement'];
@@ -163,7 +163,7 @@ if ($noticeTab) {
 renderHeader('网站设置', 'site_settings');
 ?>
 
-<link rel="stylesheet" href="assets/css/notice-editor.css?v=2">
+<link rel="stylesheet" href="assets/css/notice-editor.css?v=4">
 <nav class="xn-nav" aria-label="网站设置">
     <a href="site_settings.php" <?= !$noticeTab ? 'aria-current="page"' : '' ?>>基础设置</a>
     <a href="site_settings.php?tab=announcement" <?= $noticeTab ? 'aria-current="page"' : '' ?>>首页公告</a>

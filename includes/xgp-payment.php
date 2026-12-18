@@ -66,6 +66,47 @@ function xgpPayWrite($db, string $slot, array $value): void
     $pdo->prepare($sql)->execute(['xgp_pay_' . $slot, base64_encode($iv . $tag . $body)]);
 }
 
+// Display preferences are separate from the enabled profiles and payment policies.
+const XGP_PAY_DEFAULT_ORDER = ['alipay', 'transfer', 'opcpay'];
+
+function xgpPayValidMethodOrder($keys): bool
+{
+    if (!is_array($keys) || count($keys) !== count(XGP_PAY_DEFAULT_ORDER)
+        || $keys !== array_values($keys)) return false;
+    foreach (XGP_PAY_DEFAULT_ORDER as $id) {
+        if (!in_array($id, $keys, true)) return false;
+    }
+    return true;
+}
+
+function xgpPayMethodOrder($db): array
+{
+    try {
+        $order = xgpPayRead($db, 'method_order');
+        if (xgpPayValidMethodOrder($order)) return $order;
+    } catch (Throwable $e) {
+        // An unreadable preference should never disable checkout.
+    }
+    return XGP_PAY_DEFAULT_ORDER;
+}
+
+function xgpPaySaveMethodOrder($db, $keys): void
+{
+    if (!xgpPayValidMethodOrder($keys)) {
+        throw new InvalidArgumentException('收款方式排序不完整或有重复，请刷新后重试。');
+    }
+    xgpPayWrite($db, 'method_order', $keys);
+}
+
+function xgpPaySortChoices(array $choices, array $order): array
+{
+    $sorted = [];
+    foreach ($order as $key) {
+        if (isset($choices[$key])) $sorted[$key] = $choices[$key];
+    }
+    return $sorted + $choices; // Preserve new providers not present in an older preference.
+}
+
 // Legacy installations have just one active route. Reading one must never
 // opt them in to another method merely because a second profile is stored.
 function xgpPayTransferRoute(array $track): string

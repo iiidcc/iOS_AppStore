@@ -98,7 +98,6 @@ dd{text-align:right;overflow-wrap:anywhere;font-weight:600}
 .method i{margin-left:auto;color:#1875e4;font-size:18px;line-height:1}
 .pay-option input[type=radio]:not(:checked)+.method i:before{display:block;content:"";width:14px;height:14px;border:1.5px solid #c8d3da;border-radius:50%}
 .ali{flex:none;display:grid;place-items:center;background:#1677ff;color:white;font-size:18px;line-height:1;border-radius:8px;width:31px;height:31px}
-.ali.opc-icon{background:linear-gradient(145deg,#477bff,#224acf);font:700 13px/1 system-ui,sans-serif;letter-spacing:-.04em}
 #open-opcpay{margin:11px 0 3px;background:#2358dd;font-size:15px;height:44px;white-space:normal}
 #opc-original{display:block;width:100%;height:auto;margin:auto;image-rendering:pixelated}
 .opc-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
@@ -164,6 +163,19 @@ dialog::backdrop{background:#092e3c61;backdrop-filter:blur(4px)}
 .query-switch button{flex:1;min-height:38px;color:var(--muted);border-radius:9px;font-size:14px}
 .query-switch [aria-pressed=true]{color:var(--teal);background:white;box-shadow:0 1px 4px #1837471a}
 .query-switch i{margin-right:4px}
+@media(max-width:370px){.query-switch i.fa{display:none}.query-switch button{font-size:13px}}
+#claim-records article{margin-top:10px;padding:14px 16px 9px;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
+#claim-records h3,.claim-actions,.claim-pager{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+#claim-records h3 span{padding:2px 8px;color:var(--teal);background:var(--soft);border-radius:8px;font-size:12px;white-space:nowrap}
+#claim-records p,.claim-actions small,.claim-pager{font-size:13px;line-height:1.65;color:var(--muted);font-variant-numeric:tabular-nums}
+#claim-records p{margin-top:5px}
+#claim-records code{display:block;margin:10px 0 3px;padding:10px 12px;border-radius:9px;background:#f3f6f9;font:600 14px/1.6 ui-monospace,monospace;user-select:all;-webkit-user-select:all}
+.claim-actions small{margin-right:auto}
+#claim-records button{font-size:13px;min-height:38px}
+#claim-records .claim-feedback:empty{display:none}
+#claim-records .claim-feedback{margin:0 0 5px;color:var(--teal)}
+.claim-pager{margin-top:12px}
+.claim-pager button:disabled{cursor:default;opacity:.45}
 #device-form label{font-size:14px;font-weight:650}
 #device-form .entry{margin-top:7px}
 #device-form button{background:var(--teal);color:white;min-height:39px}
@@ -240,8 +252,6 @@ dialog{max-height:94dvh}
 .mail-box .mail-feedback:not(:empty),.mail-box .muted{font-size:13px;line-height:1.6;margin:7px 0 0}
 .mail-feedback{color:var(--teal)}
 .mail-feedback.bad{color:#a22c25}
-.mail-sub{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#4a616b;margin-top:10px;cursor:pointer}
-.mail-sub input{width:15px;height:15px;margin:0}
 #mail-lookup h3{font-size:14px;margin:16px 0 8px;color:var(--ink)}
 #mail-resend{margin-top:12px;font-size:14px}
 @media(max-width:640px){

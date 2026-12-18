@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+// Only these four fields may use inline formatting. Old, literal examples
+// of markup stay literal, including when another section or contact is saved.
+const XGP_NOTICE_BODIES = ['activationText', 'orderText', 'extraText', 'footer'];
+
 // The visual draft is independent of the original, manually authored HTML.
 function xgpNoticeDefaults(): array {
     $off = ['enabled' => false, 'value' => ''];
@@ -18,6 +22,7 @@ function xgpNoticeDefaults(): array {
         'extraText' => '',
         'footerEnabled' => true,
         'footer' => '',
+        'formatted' => [],
         'contacts' => [
             'wx' => ['enabled' => true, 'value' => ''],
             'qq' => $off + ['chat' => true],
@@ -56,12 +61,30 @@ function xgpNoticeText($input, string $fallback = ''): string {
     return trim(str_replace(["\r\n", "\r"], "\n", $input));
 }
 
+function xgpNoticeEdited(array $previous, array $submitted): array {
+    // Do not promote legacy text to HTML just because the new editor opened.
+    $next = xgpNoticeNormalize($submitted + $previous);
+    $next['formatted'] = [];
+    foreach (XGP_NOTICE_BODIES as $key) {
+        if (str_contains($next[$key], '<') && ($next[$key] !== $previous[$key]
+                || in_array($key, $previous['formatted'], true))) {
+            $next['formatted'][] = $key;
+        }
+    }
+    return $next;
+}
+
 // Whitelist the exact fields, including those of disabled rows. Never use the
 // whole stored draft as the guest payload, even for a temporarily hidden tab.
 function xgpNoticeNormalize(array $input): array {
     $out = xgpNoticeDefaults();
     foreach (xgpNoticeLimits() as $key => $limit) {
         $out[$key] = xgpNoticeText($input[$key] ?? null, $out[$key]);
+    }
+    if (is_array($input['formatted'] ?? null)) {
+        foreach (XGP_NOTICE_BODIES as $key) {
+            if (in_array($key, $input['formatted'], true)) $out['formatted'][] = $key;
+        }
     }
     // A draft saved before the section switches existed must render as before.
     foreach (['activationEnabled', 'orderEnabled', 'extraEnabled', 'footerEnabled'] as $key) {
@@ -140,6 +163,7 @@ function xgpNoticePublic(array $v, string $siteTitle): array {
         }
     }
     if (!$v['footerEnabled']) $v['footer'] = '';
+    $v['formatted'] = array_values(array_filter($v['formatted'], static fn($key) => $v[$key] !== ''));
     foreach ($v['contacts'] as $key => $row) {
         if (!$row['enabled'] || isset($errors["contacts.$key.value"]) || isset($errors["contacts.$key.link"])) {
             unset($v['contacts'][$key]);

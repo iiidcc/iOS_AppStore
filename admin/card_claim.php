@@ -30,38 +30,47 @@ checkAdminLogin();
 
 $cardKeyClaim = new CardKeyClaim();
 
-// 创建批次
-if (isset($_POST['action']) && $_POST['action'] === 'create_batch') {
-    $data = [
-        'batch_name' => $_POST['batch_name'] ?? '',
-        'batch_type' => intval($_POST['batch_type'] ?? 1),
-        'expire_days' => intval($_POST['expire_days'] ?? 30),
-        'status' => intval($_POST['status'] ?? 1),
-        'password' => $_POST['password'] ?? '',
-        'remark' => $_POST['remark'] ?? '',
-        // 领取限制配置
-        'id_limit_type' => intval($_POST['id_limit_type'] ?? 0),
-        'id_limit_count' => intval($_POST['id_limit_count'] ?? 1),
-        'ip_limit_type' => intval($_POST['ip_limit_type'] ?? 0),
-        'ip_limit_count' => intval($_POST['ip_limit_count'] ?? 1)
-    ];
-    
-    $result = $cardKeyClaim->createBatch($data);
-    if ($result) {
-        logOperation('创建领取批次', $data['batch_name']);
-        redirectAfterPost('card_claim.php', '领取批次创建成功', 'success');
-    } else {
-        redirectAfterPost('card_claim.php', '创建失败', 'danger');
-    }
+function claimTermFields(?array $batch = null): void {
+    $options = CardKey::typeOptions();
+    $type = (int)($batch['batch_type'] ?? 1);
+    $weekly = $type === CardKey::TYPE_WEEK;
+    $days = $weekly ? 7 : (int)($batch['expire_days'] ?? 30);
+    $selectId = $batch ? 'editBatchType' : 'batchType';
+    $daysId = $batch ? 'editBatchExpireInput' : 'batchExpireInput';
+    ?>
+    <div class="form-group">
+        <label for="<?= $selectId ?>">卡密类型</label>
+        <select id="<?= $selectId ?>" name="batch_type" class="form-control" data-ck-term required>
+            <?php foreach ($options as $value => $label): ?>
+                <option value="<?= $value ?>" <?= $type === $value ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
+            <?php endforeach; ?>
+        </select>
+    </div>
+    <div class="form-group">
+        <label for="<?= $daysId ?>">有效期（天）</label>
+        <input type="number" id="<?= $daysId ?>" name="expire_days" class="form-control" value="<?= $days ?>"
+               min="1" max="36500" step="1" required <?= $weekly ? 'readonly' : '' ?>>
+        <small style="color: var(--gray-500);">天卡可设 1–36500 个整天，周卡固定 7 天。两者只能添加类型和天数均匹配的卡密。</small>
+    </div>
+    <?php
 }
 
-// 更新批次
-if (isset($_POST['action']) && $_POST['action'] === 'update_batch') {
-    $batchId = intval($_POST['batch_id']);
+$batchAction = $_POST['action'] ?? '';
+if (in_array($batchAction, ['create_batch','update_batch','add_cards','delete_batch'], true)
+    && (!is_string($_POST['csrf_token'] ?? null) || !validateCsrfToken($_POST['csrf_token']))) {
+    redirectAfterPost('card_claim.php', '页面已过期，请刷新后再操作。', 'danger');
+}
+
+// 创建和编辑共用一套表单字段。原样传递类型及天数，不把小数截断为整数。
+if ($batchAction === 'create_batch' || $batchAction === 'update_batch') {
+    $editing = $batchAction === 'update_batch';
+    $batchId = intval($_POST['batch_id'] ?? 0);
+    $type = $_POST['batch_type'] ?? null;
+    $days = $_POST['expire_days'] ?? null;
     $data = [
         'batch_name' => $_POST['batch_name'] ?? '',
-        'batch_type' => intval($_POST['batch_type'] ?? 1),
-        'expire_days' => intval($_POST['expire_days'] ?? 30),
+        'batch_type' => $type,
+        'expire_days' => $days,
         'status' => intval($_POST['status'] ?? 1),
         'password' => $_POST['password'] ?? '',
         'remark' => $_POST['remark'] ?? '',
@@ -72,18 +81,19 @@ if (isset($_POST['action']) && $_POST['action'] === 'update_batch') {
         'ip_limit_count' => intval($_POST['ip_limit_count'] ?? 1)
     ];
     
-    $result = $cardKeyClaim->updateBatch($batchId, $data);
-    if ($result) {
-        logOperation('更新领取批次', "ID: {$batchId}");
-        redirectAfterPost('card_claim.php', '批次更新成功', 'success');
-    } else {
-        redirectAfterPost('card_claim.php', '更新失败', 'danger');
+    try {
+        $result = $editing ? $cardKeyClaim->updateBatch($batchId, $data) : $cardKeyClaim->createBatch($data);
+    } catch (InvalidArgumentException $e) {
+        redirectAfterPost('card_claim.php', $e->getMessage(), 'danger');
     }
+    if (!$result) redirectAfterPost('card_claim.php', $editing ? '更新失败' : '创建失败', 'danger');
+    logOperation($editing ? '更新领取批次' : '创建领取批次', $editing ? "ID: {$batchId}" : $data['batch_name']);
+    redirectAfterPost('card_claim.php', $editing ? '批次更新成功' : '领取批次创建成功', 'success');
 }
 
 // 删除批次
-if (isset($_GET['delete_batch'])) {
-    $batchId = intval($_GET['delete_batch']);
+if ($batchAction === 'delete_batch') {
+    $batchId = intval($_POST['batch_id']??0);
     $result = $cardKeyClaim->deleteBatch($batchId);
     if ($result) {
         logOperation('删除领取批次', "ID: {$batchId}");
@@ -94,14 +104,14 @@ if (isset($_GET['delete_batch'])) {
 }
 
 // 添加卡密到批次
-if (isset($_POST['action']) && $_POST['action'] === 'add_cards') {
-    $batchId = intval($_POST['batch_id']);
+if ($batchAction === 'add_cards') {
+    $batchId = intval($_POST['batch_id'] ?? 0);
     $cardKeys = $_POST['card_keys'] ?? [];
     
     if (!empty($cardKeys)) {
         $result = $cardKeyClaim->addCardsToBatch($batchId, $cardKeys);
         if ($result['success'] && !$result['added']) {
-            redirectAfterPost('card_claim.php', '所选卡密已售出、已分配或不可用，请重新选择。', 'warning');
+            redirectAfterPost('card_claim.php', '所选卡密与批次不匹配、已售出或已分配，请重新选择。', 'warning');
         } elseif ($result['success']) {
             logOperation('添加卡密到批次', "批次ID: {$batchId}, 数量: {$result['added']}");
             redirectAfterPost('card_claim.php', "成功添加 {$result['added']} 张卡密", 'success');
@@ -214,7 +224,7 @@ if (isset($_GET['view_batch'])) {
 }
 
 // Keep already sold cards out of the giveaway picker, even before activation.
-$availableCards = $viewBatch ? $cardKeyClaim->availableBatchCards() : [];
+$availableCards = $viewBatch ? $cardKeyClaim->availableBatchCards(null, $viewBatch) : [];
 
 renderHeader('卡密领取管理', 'card_claim');
 ?>
@@ -296,7 +306,12 @@ renderHeader('卡密领取管理', 'card_claim');
                         <td>
                             <a href="?view_batch=<?php echo $item['id']; ?>" class="btn btn-sm btn-primary">管理卡密</a>
                             <a href="?edit_batch=<?php echo $item['id']; ?>" class="btn btn-sm btn-success">编辑</a>
-                            <a href="?delete_batch=<?php echo $item['id']; ?>" class="btn btn-sm btn-danger" onclick="return confirm('确定删除此批次？批次内的卡密关联将被清除，但卡密本身不会被删除。')">删除</a>
+                            <form method="post" style="display:inline" action="card_claim.php" onsubmit="return confirm('永久删除活动及其明细？未领取卡将解除预留，已领取卡和原有归属不变。')">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="delete_batch">
+                                <input type="hidden" name="batch_id" value="<?= (int)$item['id'] ?>">
+                                <button type="submit" class="btn btn-sm btn-danger">删除</button>
+                            </form>
                         </td>
                     </tr>
                     <?php endforeach; ?>
@@ -323,6 +338,13 @@ renderHeader('卡密领取管理', 'card_claim');
         </div>
     </div>
     <div class="panel-body">
+        <p style="margin: 0 0 12px; color: var(--gray-600);">
+            <?php if (in_array((int)$viewBatch['batch_type'], [CardKey::TYPE_DAY, CardKey::TYPE_WEEK], true)): ?>
+                该批次仅可添加 <?= (int)$viewBatch['expire_days'] ?> 天的<?= htmlspecialchars(CardKey::getTypeName($viewBatch['batch_type'])) ?>库存。
+            <?php else: ?>
+                天卡和周卡请分别添加到类型、天数均匹配的领取批次。
+            <?php endif; ?>
+        </p>
         <div class="search-box">
             <form method="GET" style="display: flex; gap: 12px; flex: 1; align-items: center;">
                 <input type="hidden" name="view_batch" value="<?php echo $viewBatch['id']; ?>">
@@ -404,25 +426,13 @@ renderHeader('卡密领取管理', 'card_claim');
         </div>
         <div class="modal-body">
             <form method="POST">
+                <?= csrfField() ?>
                 <input type="hidden" name="action" value="create_batch">
                 <div class="form-group">
                     <label>批次名称 *</label>
                     <input type="text" name="batch_name" class="form-control" placeholder="如：春节活动卡密" required>
                 </div>
-                <div class="form-group">
-                    <label>卡密类型</label>
-                    <select name="batch_type" class="form-control" id="batchType" onchange="updateBatchExpireDays()">
-                        <option value="1">月卡</option>
-                        <option value="2">季卡</option>
-                        <option value="3">年卡</option>
-                        <option value="4">永久</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>有效期（天）</label>
-                    <input type="number" id="batchExpireInput" name="expire_days" class="form-control" value="30" min="1">
-                    <small style="color: var(--gray-500);">月卡=30天，季卡=90天，年卡=365天，永久=36500天</small>
-                </div>
+                <?php claimTermFields(); ?>
                 <div class="form-group">
                     <label>状态</label>
                     <select name="status" class="form-control">
@@ -484,25 +494,14 @@ renderHeader('卡密领取管理', 'card_claim');
         </div>
         <div class="modal-body">
             <form method="POST">
+                <?= csrfField() ?>
                 <input type="hidden" name="action" value="update_batch">
                 <input type="hidden" name="batch_id" value="<?php echo $editBatch['id']; ?>">
                 <div class="form-group">
                     <label>批次名称 *</label>
                     <input type="text" name="batch_name" class="form-control" value="<?php echo htmlspecialchars($editBatch['batch_name']); ?>" required>
                 </div>
-                <div class="form-group">
-                    <label>卡密类型</label>
-                    <select name="batch_type" class="form-control">
-                        <option value="1" <?php echo $editBatch['batch_type'] == 1 ? 'selected' : ''; ?>>月卡</option>
-                        <option value="2" <?php echo $editBatch['batch_type'] == 2 ? 'selected' : ''; ?>>季卡</option>
-                        <option value="3" <?php echo $editBatch['batch_type'] == 3 ? 'selected' : ''; ?>>年卡</option>
-                        <option value="4" <?php echo $editBatch['batch_type'] == 4 ? 'selected' : ''; ?>>永久</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>有效期（天）</label>
-                    <input type="number" name="expire_days" class="form-control" value="<?php echo $editBatch['expire_days']; ?>" min="1">
-                </div>
+                <?php claimTermFields($editBatch); ?>
                 <div class="form-group">
                     <label>状态</label>
                     <select name="status" class="form-control">
@@ -565,6 +564,7 @@ renderHeader('卡密领取管理', 'card_claim');
         </div>
         <div class="modal-body" style="max-height: 60vh; overflow-y: auto;">
             <form method="POST" id="addCardsForm">
+                <?= csrfField() ?>
                 <input type="hidden" name="action" value="add_cards">
                 <input type="hidden" name="batch_id" value="<?php echo $viewBatch['id']; ?>">
                 
@@ -572,25 +572,25 @@ renderHeader('卡密领取管理', 'card_claim');
                 <div style="margin-bottom: 15px; padding: 12px; background: var(--gray-50); border-radius: 8px;">
                     <label style="display: block; margin-bottom: 8px; font-weight: 500;">按卡密类型筛选：</label>
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" class="filter-btn active" data-type="all" onclick="filterCardsByType('all', event)">全部</button>
-                        <button type="button" class="filter-btn" data-type="1" onclick="filterCardsByType('1', event)">月卡</button>
-                        <button type="button" class="filter-btn" data-type="2" onclick="filterCardsByType('2', event)">季卡</button>
-                        <button type="button" class="filter-btn" data-type="3" onclick="filterCardsByType('3', event)">年卡</button>
-                        <button type="button" class="filter-btn" data-type="4" onclick="filterCardsByType('4', event)">永久卡</button>
+                        <button type="button" class="filter-btn active" data-type="all" aria-pressed="true">全部</button>
+                        <?php $types = array_flip(array_column($availableCards, 'card_type'));
+                        foreach (array_intersect_key(CardKey::typeOptions(), $types) as $value => $label): ?>
+                            <button type="button" class="filter-btn" data-type="<?= $value ?>" aria-pressed="false"><?= htmlspecialchars($label) ?></button>
+                        <?php endforeach; ?>
                     </div>
                 </div>
                 
                 <div style="margin-bottom: 15px;">
                     <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                        <input type="checkbox" id="selectAllCards" onchange="toggleSelectAll()">
-                        <span>全选所有卡密 (<span id="cardCount"><?php echo count($availableCards); ?></span>张)</span>
+                        <input type="checkbox" id="selectAllCards">
+                        <span>全选当前列表（<span id="cardCount"><?php echo count($availableCards); ?></span> 张）</span>
                     </label>
                 </div>
                 <div style="max-height: 400px; overflow-y: auto; border: 1px solid var(--gray-200); border-radius: 8px; padding: 10px;">
                     <?php foreach ($availableCards as $card): ?>
-                    <label style="display: flex; align-items: center; gap: 10px; padding: 8px; border-bottom: 1px solid var(--gray-100); cursor: pointer;" class="card-item" data-type="<?php echo $card['card_type']; ?>">
+                    <label style="display: flex; align-items: center; gap: 10px; padding: 8px; border-bottom: 1px solid var(--gray-100); cursor: pointer;" class="card-item" data-type="<?= (int)$card['card_type'] ?>" data-days="<?= (int)$card['expire_days'] ?>">
                         <input type="checkbox" name="card_keys[]" value="<?php echo htmlspecialchars($card['card_key']); ?>" class="card-checkbox">
-                        <div style="flex: 1;">
+                        <div style="flex: 1; min-width: 0; overflow-wrap: anywhere;">
                             <div><code><?php echo htmlspecialchars($card['card_key']); ?></code></div>
                             <div style="font-size: 12px; color: var(--gray-500);">
                                 <?php echo CardKey::getTypeName($card['card_type']); ?> | 
@@ -634,64 +634,41 @@ renderHeader('卡密领取管理', 'card_claim');
 </style>
 
 <script>
-let currentFilter = 'all';
-
-function filterCardsByType(type, event) {
-    event.preventDefault();
-    currentFilter = type;
-    
-    // 更新按钮状态
-    document.querySelectorAll('.filter-btn').forEach(btn => {
-        btn.classList.remove('active');
+(() => {
+    const form = document.getElementById('addCardsForm');
+    const filters = form.querySelectorAll('.filter-btn');
+    const cards = Array.from(form.querySelectorAll('.card-checkbox'));
+    const all = form.querySelector('#selectAllCards');
+    function refresh() {
+        const visible = cards.filter(card => !card.disabled);
+        const count = visible.filter(card => card.checked).length;
+        form.querySelector('#cardCount').textContent = visible.length;
+        all.checked = count > 0 && count === visible.length;
+        all.indeterminate = count > 0 && count < visible.length;
+        form.querySelector('[type=submit]').disabled = count === 0;
+    }
+    for (const filter of filters) {
+        filter.addEventListener('click', () => {
+            for (const btn of filters) {
+                btn.classList.toggle('active', btn === filter);
+                btn.setAttribute('aria-pressed', String(btn === filter));
+            }
+            const type = filter.dataset.type;
+            for (const card of cards) {
+                const item = card.closest('.card-item');
+                card.disabled = type !== 'all' && type !== item.dataset.type;
+                item.style.display = card.disabled ? 'none' : 'flex';
+                if (card.disabled) card.checked = false;
+            }
+            refresh();
+        });
+    }
+    all.addEventListener('change', () => {
+        for (const card of cards) card.checked = !card.disabled && all.checked;
     });
-    event.target.classList.add('active');
-    
-    // 过滤卡密 - 先取消所有隐藏卡密的选中状态
-    const items = document.querySelectorAll('.card-item');
-    let visibleCount = 0;
-    
-    items.forEach(item => {
-        const checkbox = item.querySelector('.card-checkbox');
-        if (type === 'all' || item.dataset.type === type) {
-            item.style.display = 'flex';
-            visibleCount++;
-        } else {
-            item.style.display = 'none';
-            // 隐藏时立即取消选中
-            checkbox.checked = false;
-        }
-    });
-    
-    // 更新卡密计数
-    document.getElementById('cardCount').textContent = visibleCount;
-    
-    // 重置全选复选框
-    document.getElementById('selectAllCards').checked = false;
-}
-
-function toggleSelectAll() {
-    const isChecked = document.getElementById('selectAllCards').checked;
-    // 只选中当前可见的卡密
-    document.querySelectorAll('.card-item').forEach(item => {
-        const checkbox = item.querySelector('.card-checkbox');
-        // 只有当卡密项可见时才改变其复选框状态
-        if (item.style.display !== 'none') {
-            checkbox.checked = isChecked;
-        }
-        // 隐藏的卡密不处理（保持原状）
-    });
-}
-
-// 表单提交前，确保隐藏的卡密都被取消选中
-document.getElementById('addCardsForm').addEventListener('submit', function(e) {
-    document.querySelectorAll('.card-item').forEach(item => {
-        const checkbox = item.querySelector('.card-checkbox');
-        // 如果卡密项被隐藏，取消其选中状态
-        if (item.style.display === 'none') {
-            checkbox.checked = false;
-        }
-    });
-});
+    form.addEventListener('change', refresh);
+    refresh();
+})();
 </script>
 <?php endif; ?>
 
@@ -758,29 +735,6 @@ document.getElementById('addCardsForm').addEventListener('submit', function(e) {
 </div>
 
 <script>
-function updateBatchExpireDays() {
-    var type = document.getElementById('batchType').value;
-    var input = document.getElementById('batchExpireInput');
-    
-    if (type === '1') {
-        input.value = '30';
-    } else if (type === '2') {
-        input.value = '90';
-    } else if (type === '3') {
-        input.value = '365';
-    } else if (type === '4') {
-        input.value = '36500';
-    }
-}
-
-function toggleSelectAll() {
-    var selectAll = document.getElementById('selectAllCards');
-    var checkboxes = document.querySelectorAll('.card-checkbox');
-    checkboxes.forEach(function(cb) {
-        cb.checked = selectAll.checked;
-    });
-}
-
 function showBlacklistModal(deviceId, ipAddress) {
     var modal = document.getElementById('blacklistModal');
     var typeSelect = document.getElementById('blacklistType');

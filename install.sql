@@ -4,7 +4,7 @@
 CREATE TABLE ios_card_keys (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     card_key VARCHAR(32) NOT NULL UNIQUE COMMENT '卡密密钥',
-    card_type TINYINT UNSIGNED DEFAULT 1 COMMENT '卡密类型：1-月卡, 2-季卡, 3-年卡, 4-永久',
+    card_type TINYINT UNSIGNED DEFAULT 1 COMMENT '卡密类型：1-月卡, 2-季卡, 3-年卡, 4-永久, 5-自定义, 6-天卡, 7-周卡',
     status TINYINT UNSIGNED DEFAULT 0 COMMENT '状态：0-未使用, 1-已使用, 2-已禁用',
     expire_days INT UNSIGNED DEFAULT 30 COMMENT '有效期天数',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -153,7 +153,7 @@ CREATE TABLE ios_xgp_download_events (
 CREATE TABLE ios_card_key_batches (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     batch_name VARCHAR(100) NOT NULL COMMENT '批次名称',
-    batch_type TINYINT UNSIGNED DEFAULT 1 COMMENT '卡密类型：1-月卡, 2-季卡, 3-年卡, 4-永久',
+    batch_type TINYINT UNSIGNED DEFAULT 1 COMMENT '卡密类型：1-月卡, 2-季卡, 3-年卡, 4-永久, 5-自定义, 6-天卡, 7-周卡',
     expire_days INT UNSIGNED DEFAULT 30 COMMENT '有效期天数',
     total_count INT UNSIGNED DEFAULT 0 COMMENT '总卡密数量',
     used_count INT UNSIGNED DEFAULT 0 COMMENT '已领取数量',
