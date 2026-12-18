@@ -38,8 +38,21 @@
         const preset = $('preset'), initial = preset.value;
         const editorUrl = new URL(editor.getAttribute('action'),document.baseURI);
         let dirty = editor.dataset.unsaved === '1', timer, active, seq = 0;
+        const autoForm = $('claim-settings'), auto = autoForm?.elements.enabled;
+        const grant = editor.elements.template_scope?.value === 'grant';
+        const activation = grant || !!autoForm;
+        const switchDirty = () => auto && auto.checked !== auto.defaultChecked;
+        const discard = () => window.confirm('还有未保存的修改，确定放弃并继续？');
+        for (const link of document.querySelectorAll('.xm-kinds a')) {
+            link.addEventListener('click', e => {
+                if ((dirty || switchDirty()) && !discard()) e.preventDefault();
+            });
+        }
+        autoForm?.addEventListener('submit', e => {
+            if (dirty && !window.confirm('只保存自动通知开关，未保存的模板修改会丢失。确定继续？')) e.preventDefault();
+        });
         preset.addEventListener('change', () => {
-            if (dirty && !window.confirm('切换排版会放弃未保存的修改，确定继续？')) {
+            if ((dirty || switchDirty()) && !discard()) {
                 preset.value = initial;
                 return;
             }
@@ -50,7 +63,8 @@
         });
         $('reset').onclick = () => {
             const item = preset.selectedOptions[0].textContent.split(' · 使用中')[0];
-            const note = $('wrap') ? '不会群发通知。' : '恢复后会用于后续卡密邮件。';
+            const scope = grant ? '手动发卡' : (autoForm ? '领取卡密' : '购买卡密');
+            const note = $('wrap') ? '不会群发通知。' : '恢复后仅用于' + scope + '邮件。';
             if (!window.confirm('恢复「' + item + '」的默认主题和正文？这会覆盖这套排版的修改。' + note)) return;
             editor.elements.reset_confirm.value = '1';
             editor.requestSubmit($('reset-submit'));
@@ -90,7 +104,15 @@
                 }
             },550);
         }
-        editor.addEventListener('submit', () => { clearTimeout(timer); if (active) active.abort(); });
+        editor.addEventListener('submit', e => {
+            if (switchDirty() && !window.confirm('自动通知开关尚未保存，本次只提交模板。确定继续？')) {
+                editor.elements.reset_confirm.value = '';
+                e.preventDefault();
+                return;
+            }
+            clearTimeout(timer);
+            if (active) active.abort();
+        });
         $('tools').hidden = false;
         function refreshFormat() {
             const html = current === 'html';
@@ -100,6 +122,11 @@
                 '编辑 HTML 源码。缺少站点入口时，系统会在末尾补上首页按钮。' :
                 '纯文本用链接访问首页。两种格式分别保留草稿，只使用当前版本。';
             $('home').textContent = html ? '插入首页按钮' : '插入首页链接';
+            if (activation) {
+                $('mode-hint').textContent = html ? '编辑 HTML 源码。缺少站点入口时会自动补上激活按钮。' :
+                    '纯文本用链接前往激活。两种格式分别保留草稿，只使用当前版本。';
+                $('home').textContent = html ? '插入激活按钮' : '插入激活链接';
+            }
             $('brand').textContent = !html && $('wrap') ? '套用品牌排版' : '载入本套原版正文';
             if (!html && $('wrap')) $('mode-hint').textContent = '写好通知后点「套用品牌排版」，自动加上站点 Logo 和首页按钮。';
         }
@@ -180,7 +207,7 @@
         for (const el of tokenButtons) el.addEventListener('click', () => insert(el.dataset.token));
         $('home').onclick = () => {
             target = body;
-            insert(current === 'html' ? $('button').value : '站点首页：{{url}}');
+            insert(current === 'html' ? $('button').value : (activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}'));
         };
     }
     if (!queue) return;

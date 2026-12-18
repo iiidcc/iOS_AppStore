@@ -2,8 +2,91 @@
 (function () {
   "use strict";
 
+  const tags = new Set(["strong", "b", "em", "i", "u", "s", "del", "small", "span", "font",
+    "mark", "code", "br", "p", "div", "ul", "ol", "li", "a"]);
+  const skip = new Set(["script", "style", "template", "noscript", "iframe", "object", "embed",
+    "head", "title", "textarea", "select", "button", "audio", "video", "picture", "canvas"]);
+  const blocks = new Set(["p", "div", "ul", "ol", "li"]);
+
+  function noticeUrl(value) {
+    const raw = (value || "").trim();
+    if (!/^(?:https:\/\/[^/]|\/(?!\/))/i.test(raw) || /[\s\\\x00-\x1f\x7f]/.test(raw)) return "";
+    try {
+      const url = new URL(raw, location.origin);
+      if (url.username || url.password) return "";
+      if (raw.startsWith("/")) return url.origin === location.origin ? url.href : "";
+      return url.protocol === "https:" ? url.href : "";
+    } catch (_) { return ""; }
+  }
+
+  function setColor(node, property, raw) {
+    // A literal colour only: no variables, URLs or other CSS declarations.
+    const color = (raw || "").trim();
+    if (/^(?:#[a-f0-9]{3,8}|[a-z]+|(?:rgba?|hsla?)\([0-9.,% +\/-]+\))$/i.test(color)) {
+      node.style[property] = color;
+    }
+  }
+
+  // Parse into an inert template. Only newly created text and approved nodes
+  // enter the page. No attributes, IDs, events or subtrees are copied wholesale.
+  function appendMarkup(parent, source, preview) {
+    const template = document.createElement("template");
+    template.innerHTML = source;
+    function copy(from, into, depth) {
+      for (const child of from.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const prev = child.previousSibling && child.previousSibling.localName;
+          const next = child.nextSibling && child.nextSibling.localName;
+          let text = child.data;
+          // Source indentation between paragraphs is not a second line break.
+          if (prev === "br") text = text.replace(/^[ \t]*\n/, "");
+          if (blocks.has(prev) || blocks.has(next)) {
+            if (blocks.has(prev)) text = text.trimStart();
+            if (blocks.has(next)) text = text.trimEnd();
+          }
+          into.append(text);
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE || child.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+        const tag = child.localName;
+        if (skip.has(tag) || depth >= 32) continue;
+        if (!tags.has(tag)) {
+          copy(child, into, depth + 1);
+          continue;
+        }
+        const href = tag === "a" ? noticeUrl(child.getAttribute("href")) : "";
+        const out = document.createElement(tag === "font" || (tag === "a" && !href) ? "span" : tag);
+        if (href) {
+          if (preview) {
+            out.setAttribute("aria-disabled", "true");
+          } else {
+            out.href = href;
+            out.target = "_blank";
+            out.rel = "noopener noreferrer";
+          }
+        }
+        setColor(out, "color", child.style.color || (tag === "font" ? child.getAttribute("color") : ""));
+        setColor(out, "backgroundColor", child.style.backgroundColor);
+        if (/^(bold|[1-9]00)$/.test(child.style.fontWeight)) out.style.fontWeight = child.style.fontWeight;
+        if (child.style.fontStyle === "italic") out.style.fontStyle = "italic";
+        if (child.style.textDecorationLine === "underline") out.style.textDecorationLine = "underline";
+        copy(child, out, depth + 1);
+        into.append(out);
+      }
+    }
+    copy(template.content, parent, 0);
+  }
+
   function render(root, draft, preview = false, preferredPane = 0) {
     const items = draft.contacts || {};
+    function copyBlock(key, cls) {
+      const node = el("div", cls);
+      const value = draft[key] || "";
+      if (Array.isArray(draft.formatted) && draft.formatted.includes(key) && value.includes("<")) {
+        appendMarkup(node, value, preview);
+      } else node.textContent = value;
+      return node;
+    }
     const banner = el("div", "sn-top");
     banner.append(icon("fa-brands fa-apple"));
     if (draft.greeting) banner.append(el("div", "", draft.greeting));
@@ -16,12 +99,12 @@
       if (!title && !body) return;
       const block = el("div", "sn-block sn-" + key);
       if (title) block.append(el("h4", "", title));
-      if (body) block.append(el("div", "sn-body", body));
+      if (body) block.append(copyBlock(key + "Text", "sn-body"));
       root.append(block);
     });
     const host = el("div", "sn-contacts");
     root.append(host);
-    if (draft.footerEnabled !== false && draft.footer) root.append(el("div", "sn-foot", draft.footer));
+    if (draft.footerEnabled !== false && draft.footer) root.append(copyBlock("footer", "sn-foot"));
 
     function el(tag, cls, text) {
       const n = document.createElement(tag);

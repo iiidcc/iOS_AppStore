@@ -6,6 +6,17 @@
 #src-news .sn-block{margin-top:15px}
 #src-news .sn-body,#src-news .sn-foot{white-space:pre-line}
 #src-news .sn-foot{margin-top:14px;text-align:center;color:#536a76;font-size:13px}
+#src-news :is(.sn-body,.sn-foot) :is(p,div,ul,ol,li){color:inherit;font:inherit;text-align:inherit;white-space:inherit;overflow-wrap:anywhere;margin:0;padding:0}
+#src-news :is(.sn-body,.sn-foot) :is(p,div,ul,ol)+:is(p,div,ul,ol){margin-top:.45em}
+#src-news :is(.sn-body,.sn-foot) :is(ul,ol){padding-inline-start:1.45em}
+#src-news :is(.sn-body,.sn-foot) ul>li{list-style:disc outside}
+#src-news :is(.sn-body,.sn-foot) ol>li{list-style:decimal outside}
+#src-news :is(.sn-body,.sn-foot) a{color:#06726d;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+#src-news :is(.sn-body,.sn-foot) a[aria-disabled]{cursor:default}
+#src-news :is(.sn-body,.sn-foot) :is(b,strong){font-weight:700}
+#src-news :is(.sn-body,.sn-foot) :is(i,em){font-style:italic}
+#src-news :is(.sn-body,.sn-foot) code{font: .94em/1.5 ui-monospace,monospace;background:#eef3f7;padding:.1em .3em;border-radius:4px;white-space:pre-wrap}
+#src-news :is(.sn-body,.sn-foot) mark{background:#fff1b9;color:inherit;padding-inline:.12em;border-radius:3px}
 #src-news h4{margin:0 0 3px;color:#142e3c;font-size:15px;font-weight:700}
 #src-news .sn-contacts:not(:empty){margin-top:20px}
 #src-news .sn-contacts [hidden]{display:none}

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/xgp-payment-dedupe.php';
 
 /** Monetary inputs are always integer fen. Each transfer route has its own matching rules. */
 function xgpPayOptions(array $cfg, string $route): array
@@ -373,14 +374,21 @@ function xgpPayProofUsed($db, string $number, string $logId, string $tradeId='')
     $ids = array_values(array_diff(array_unique([trim($logId),trim($tradeId)]),['']));
     if (!$ids) throw new LogicException('缺少收款凭证。');
     // The recipient index supplies distinct scopes, not a scan of payment details.
-    $scopes = xgpPaySql($db,"SELECT DISTINCT recipient FROM $terms WHERE recipient<>''")->fetchAll(PDO::FETCH_COLUMN);
+    $hasHistory=xgpPaymentDedupeExists($db);
+    $scopeSql="SELECT DISTINCT recipient FROM $terms WHERE recipient<>''";
+    if ($hasHistory) {
+        $watch=$db->getTable('xgp_pay_watch');
+        $scopeSql.=" UNION SELECT SUBSTR(watch_key,3) FROM $watch WHERE watch_key LIKE 'r:%'";
+        $sandbox=(int)xgpPaySql($db,"SELECT sandbox FROM $orders WHERE order_no=?",[$number])->fetchColumn();
+    }
+    $scopes = xgpPaySql($db,$scopeSql)->fetchAll(PDO::FETCH_COLUMN);
     // A signed F2F ledger line can bind a trade before the callback arrives.
     if ($tradeId!=='') {
         $observed = xgpPaySql($db,"SELECT m.trade_hash FROM $matches m LEFT JOIN $terms t ON t.order_no=m.order_no
             WHERE m.order_no=? AND COALESCE(t.route,'alipay')='alipay'",[$number])->fetchColumn();
         if ($observed && !in_array($observed,array_map(static fn($id)=>hash('sha256','trade:'.$id.':'.$tradeId),$scopes),true)) return true;
     }
-    if (!$scopes) $scopes=['']; // pre-upgrade orders may have no terms yet
+    if (!$scopes || $hasHistory) $scopes[]=''; // pre-upgrade orders may have no terms yet
     foreach (array_chunk($scopes,100) as $batch) {
         $logs = $trades = [];
         foreach ($batch as $id) foreach ($ids as $ref) {
@@ -389,7 +397,14 @@ function xgpPayProofUsed($db, string $number, string $logId, string $tradeId='')
         }
         $in = implode(',',array_fill(0,count($logs),'?'));
         $raw = implode(',',array_fill(0,count($ids),'?'));
-        $params = [...$logs,...$logs,...$trades,...$ids,...array_map(static fn($h)=>'T'.substr($h,0,63),$logs)];
+        $tradeNos=[...$ids,...array_map(static fn($h)=>'T'.substr($h,0,63),$logs)];
+        if ($hasHistory) {
+            $proofs=[];
+            foreach ($tradeNos as $receipt) $proofs[]=xgpPaymentDedupeDigest('trade',$sandbox,hash('sha256',$receipt));
+            foreach ([...$logs,...$trades] as $hash) $proofs[]=xgpPaymentDedupeDigest('ledger',$sandbox,$hash);
+            if (xgpPaymentDedupeHas($db,$proofs)) return true;
+        }
+        $params = [...$logs,...$logs,...$trades,...$tradeNos];
         $union = "SELECT order_no FROM $matches WHERE log_hash IN ($in)
             UNION ALL SELECT order_no FROM $terms WHERE review_ref IN ($in)
             UNION ALL SELECT order_no FROM $matches WHERE trade_hash IN ($in)

@@ -9,76 +9,37 @@
  * @version 1.0.4
  * @date 2026-02-13
  */
+if (!is_file(__DIR__.'/install.lock')) {
+    header('Location: ./install.php');
+    exit;
+}
+define('IN_SYSTEM', true);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/class.database.php';
 require_once __DIR__ . '/includes/class.cardkeyclaim.php';
 require_once __DIR__ . '/includes/xgp-origin.php';
+require_once __DIR__ . '/includes/xgp-mail.php';
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Cache-Control: private, no-store, max-age=0');
+header('Referrer-Policy: no-referrer');
+header('X-Frame-Options: DENY');
+header('X-Content-Type-Options: nosniff');
+
+function claimJson(array $data, int $status=200): void {
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+    exit;
+}
+function claimField(string $name): string {
+    return is_string($_POST[$name] ?? null) ? $_POST[$name] : '';
+}
 
 $db = Database::getInstance();
 $cardKeyClaim = new CardKeyClaim();
-
-$error = '';
-$success = '';
-$claimedCardKey = '';
-$claimPrefill = '';
+$error = $success = $claimedCardKey = $claimPrefill = '';
 $batchId = 0;
-$deviceUuid = '';
-$deviceName = '';
-
-// 处理领取请求
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $batchId = intval($_POST['batch_id'] ?? 0);
-    $deviceUuid = is_string($_POST['device_uuid'] ?? null) ? trim($_POST['device_uuid']) : '';
-    $deviceName = is_string($_POST['device_name'] ?? null) ? $_POST['device_name'] : '';
-    $inputPassword = $_POST['claim_password'] ?? '';
-    
-    $batchInfo = $cardKeyClaim->getBatch($batchId);
-    if ($batchInfo) {
-        require_once __DIR__ . '/includes/xgp-monitor.php';
-        xgpMonitorEvent($db, $deviceUuid, '频繁领卡');
-    }
-    
-    // Accept the same identifiers as the activation form and profile service.
-    $udidPattern = '/\A(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})\z/i';
-    
-    if (empty($batchId)) {
-        $error = '请选择领取活动';
-    } elseif (empty($deviceUuid)) {
-        $error = '请输入设备UDID';
-    } elseif (!preg_match($udidPattern, $deviceUuid)) {
-        $error = '请填写 8 位-16 位或旧设备的 40 位十六进制 UDID。';
-    } elseif (!empty($batchInfo['password']) && $inputPassword !== $batchInfo['password']) {
-        $error = '口令错误，请重新输入';
-    } else {
-        $result = $cardKeyClaim->claimCard($batchId, $deviceUuid, $deviceName);
-        
-        if ($result['success']) {
-            $success = '领取成功！';
-            $claimedCardKey = $result['card_key'];
-            // Each successful claim has its own short-lived reference. A second tab
-            // must not replace the card or UDID of an earlier claim.
-            if (session_status() === PHP_SESSION_NONE) session_start();
-            if (session_status() === PHP_SESSION_ACTIVE) {
-                $pending = $_SESSION['xgp_claim_prefills'] ?? [];
-                $now = time();
-                foreach ($pending as $id => $item) {
-                    if ($item['expires'] <= $now) unset($pending[$id]);
-                }
-                $claimPrefill = bin2hex(random_bytes(16));
-                $pending[$claimPrefill] = [
-                    'card' => $claimedCardKey, 'udid' => $deviceUuid, 'expires' => $now + 600,
-                ];
-                $_SESSION['xgp_claim_prefills'] = array_slice($pending, -5, null, true);
-            }
-        } else {
-            $error = $result['message'];
-        }
-    }
-}
-
-$activeBatches = $cardKeyClaim->getActiveBatches();
-
+$deviceUuid = $deviceName = '';
 $siteSettings = [];
 $settingNames = ['site_title', 'frontend_title', 'icp_number', 'copyright', 'card_claim_enabled', 'sourceicon', 'name', 'site_description', 'udid_enabled'];
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
@@ -86,6 +47,109 @@ $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " W
 foreach ($rows as $row) {
     $siteSettings[$row['name']] = $row['value'];
 }
+
+$claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
+$csrf = $_SESSION['xgp_claim_csrf'] ??= bin2hex(random_bytes(32));
+$verified = xgpMailVerified();
+$activeBatches = [];
+$paused = '';
+if ($claimEnabled === '1') {
+    try {
+        if (!xgpUdidAvailable()) {
+            $paused = '请通过本站的 HTTPS 地址访问领取页。';
+        } elseif (!xgpMailCheckoutReady($db)) {
+            $paused = '邮箱验证暂不可用，领取已暂停。';
+        } else {
+            $activeBatches = $cardKeyClaim->getActiveBatches();
+        }
+    } catch (Throwable $e) {
+        $paused = '领取服务暂不可用，请稍后再试。';
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = claimField('action');
+    $mailAction = in_array($action,['mail_send','mail_verify','mail_logout'],true);
+    if (!xgpUdidAvailable() || !hash_equals($csrf,claimField('csrf'))
+        || ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '') === 'cross-site') {
+        http_response_code(403);
+        $error = '请刷新本站领取页面后操作。';
+    } elseif ($claimEnabled !== '1' || $paused !== '' || !$activeBatches) {
+        $error = $paused ?: '当前暂无可领取的卡密。';
+    }
+    if ($mailAction) {
+        if ($error !== '') claimJson(['error'=>$error],http_response_code()===403 ? 403 : 503);
+        if (!hash_equals($verified,claimField('buyer'))) {
+            claimJson(['error'=>'邮箱验证已过期或已切换，请刷新页面。'],409);
+        }
+        try {
+            if ($action === 'mail_logout') {
+                xgpMailLogout();
+                $verified = '';
+            } else {
+                if ($verified !== '') claimJson(['error'=>'如需更换邮箱，请先点击切换邮箱。'],409);
+                if ($action === 'mail_send') {
+                    xgpMailSendCode($db,claimField('email'));
+                    claimJson(['sent'=>true]);
+                }
+                $verified = xgpMailVerify($db,claimField('email'),trim(claimField('code')));
+            }
+            // A verified purchase/claim prefill must not survive changing the shared mailbox.
+            foreach ($_SESSION['xgp_claim_prefills'] ?? [] as $id=>$prefill) {
+                if (!empty($prefill['mail'])) unset($_SESSION['xgp_claim_prefills'][$id]);
+            }
+            claimJson(['email'=>$verified]);
+        } catch (InvalidArgumentException $e) {
+            claimJson(['error'=>$e->getMessage()],400);
+        } catch (Throwable $e) {
+            claimJson(['error'=>'邮箱验证暂不可用，请稍后再试。'],503);
+        }
+    }
+    $batchId = (int)claimField('batch_id');
+    $deviceUuid = trim(claimField('device_uuid'));
+    $deviceName = trim(claimField('device_name'));
+    if ($error === '') {
+        if ($action !== 'claim') {
+            $error = '请刷新页面后重新领取。';
+        } elseif ($verified === '' || !hash_equals($verified,claimField('buyer'))) {
+            $error = '请先验证领取邮箱，或确认当前邮箱后重新领取。';
+        } elseif ($batchId < 1) {
+            $error = '请选择领取活动。';
+        } elseif (!preg_match('/\A(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})\z/i',$deviceUuid)) {
+            $error = '请填写 8 位-16 位或旧设备的 40 位十六进制 UDID。';
+        } else {
+            require_once __DIR__.'/includes/xgp-monitor.php';
+            xgpMonitorEvent($db,$deviceUuid,'频繁领卡');
+            try {
+                xgpMailRate($db,'claim-ip:'.($_SERVER['REMOTE_ADDR'] ?? ''),60,30);
+                xgpMailRate($db,'claim-buyer:'.xgpMailBuyer(),60,10);
+                $result = $cardKeyClaim->claimCard($batchId,$deviceUuid,$deviceName,$verified,claimField('claim_password'));
+                if (!$result['success']) {
+                    $error = $result['message'];
+                } else {
+                    $success = '领取成功！';
+                    $claimedCardKey = $result['card_key'];
+                    $pending = $_SESSION['xgp_claim_prefills'] ?? [];
+                    $now = time();
+                    foreach ($pending as $id=>$item) {
+                        if ($item['expires'] <= $now) unset($pending[$id]);
+                    }
+                    $claimPrefill = bin2hex(random_bytes(16));
+                    $pending[$claimPrefill] = [
+                        'card'=>$claimedCardKey,'udid'=>$deviceUuid,'mail'=>true,
+                        'expires'=>min($now+600,(int)$_SESSION['xgp_mail_verified']['until']),
+                    ];
+                    $_SESSION['xgp_claim_prefills'] = array_slice($pending,-5,null,true);
+                }
+            } catch (InvalidArgumentException $e) {
+                $error = $e->getMessage();
+            } catch (Throwable $e) {
+                $error = '领取服务暂不可用，请稍后再试。';
+            }
+        }
+    }
+}
+session_write_close();
 require_once __DIR__ . '/includes/xgp-brand.php';
 $xgpBrandIcon = xgpBrandIconUrl($siteSettings['sourceicon'] ?? '');
 $siteTitle = xgpBrandSetting($siteSettings, ['site_title', 'frontend_title', 'name'], '软件源');
@@ -93,8 +157,7 @@ $frontendTitle = xgpBrandSetting($siteSettings, ['frontend_title', 'site_title',
 $siteDescription = $siteSettings['site_description'] ?? '';
 $icpNumber = $siteSettings['icp_number'] ?? '';
 $copyright = $siteSettings['copyright'] ?? '';
-$claimEnabled = $siteSettings['card_claim_enabled'] ?? '1';
-$udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
+$udidEnabled = !$success && !empty($activeBatches)
     && ($siteSettings['udid_enabled'] ?? '1') === '1' && xgpUdidAvailable();
 ?>
 <!DOCTYPE html>
@@ -105,6 +168,9 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     <title>卡密领取 - <?php echo htmlspecialchars($siteTitle); ?></title>
     <?php if ($udidEnabled): ?>
     <script src="assets/js/udid.js?v=20261215-1" defer></script>
+    <?php endif; ?>
+    <?php if (!$success && $activeBatches): ?>
+    <script src="assets/js/claim-mail.js?v=1" defer></script>
     <?php endif; ?>
     <link rel="stylesheet" href="assets/css/tailwind.css">
     <link rel="stylesheet" href="assets/css/font-awesome.min.css">
@@ -1785,6 +1851,15 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     }
 }
 
+#claim-mail{margin-bottom:22px;padding-bottom:20px;border-bottom:1px solid var(--xgp-line)}
+#claim-mail [hidden]{display:none!important}
+#claim-mail .mail-line{display:flex;gap:8px;align-items:center;margin-top:8px}
+#claim-mail .mail-line input{flex:1;min-width:0}
+#claim-mail button{flex:none;padding:8px 12px;border:1px solid var(--xgp-line);border-radius:12px;font-size:14px;font-weight:600;color:#07505a;background:#eef7f7;cursor:pointer}
+#claim-mail button:disabled{opacity:.6}
+#claim-mail .mail-confirmed{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#07505a;overflow-wrap:anywhere;font-size:14px}
+#claim-mail .mail-status{font-size:13px;margin-top:8px;color:#606b7a}
+#claim-mail .mail-status.bad{color:#a12a37}
 </style>
 </head>
 <body class="xgp-front xgp-kami">
@@ -1806,7 +1881,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
     <div class="el-container">
         <div class="xgp-page-heading">
             <h1>领取卡密</h1>
-            <p><?= $claimPrefill !== '' ? '点「去激活」自动填好卡密和 UDID' : ($success ? '请复制卡密，返回首页激活' : '选择活动，填写设备信息后领取卡密') ?></p>
+            <p><?= $success ? '点「去激活」自动填好卡密和 UDID' : '验证邮箱，选择活动并填写设备信息' ?></p>
         </div>
 
         <?php if ($error): ?>
@@ -1819,7 +1894,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
         <?php if ($success): ?>
         <div class="el-alert el-alert--success">
             <i class="fa fa-check-circle"></i>
-            <div><?= $success ?><?php if ($claimPrefill !== ''): ?> 10 分钟内可自动填写。<?php endif; ?></div>
+            <div><?= $success ?>请在邮箱验证有效期内尽快去激活，自动填写最多保留 10 分钟。</div>
         </div>
 
         <div class="el-result">
@@ -1827,6 +1902,10 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
             <div class="el-result__content" id="claimedCardKey"><?php echo htmlspecialchars($claimedCardKey); ?></div>
         </div>
 
+        <p style="text-align:center;line-height:1.8;margin:14px 0;font-size:14px">
+            <?= !empty($result['mail_queued'])?'卡密邮件已加入发送队列。':'' ?>
+            可在 <a href="buy.php#claims" style="color:#08756e;font-weight:600">我的订单 → 领取记录</a> 中找回卡密或申请补发。
+        </p>
         <?php if ($claimPrefill !== ''): ?>
         <form id="claim-prefill" method="post" action="/index.php#activate" hidden>
             <input type="hidden" name="claim_prefill" value="<?= $claimPrefill ?>">
@@ -1853,6 +1932,12 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
             <p style="color: #909399; margin-top: 10px;">请稍后再来或联系管理员</p>
         </div>
 
+        <?php elseif ($paused !== ''): ?>
+        <div class="el-empty">
+            <div class="el-empty__icon"><i class="fa fa-pause-circle"></i></div>
+            <h3>卡密领取已暂停</h3>
+            <p><?= htmlspecialchars($paused,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?></p>
+        </div>
         <?php elseif (empty($activeBatches)): ?>
         <div class="el-empty">
             <div class="el-empty__icon"><i class="fa fa-inbox"></i></div>
@@ -1876,7 +1961,31 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
                     <input type="hidden" name="device_name" value="">
                 </form>
                 <?php endif; ?>
-                <form method="POST" action="" aria-label="卡密领取">
+                <form id="claim-mail" method="post" action="kami.php" aria-label="验证领取邮箱">
+                    <div class="el-form-item__label is-required">领取邮箱</div>
+                    <div id="claim-mail-inputs" <?= $verified !== '' ? 'hidden' : '' ?>>
+                        <div class="mail-line">
+                            <input type="email" class="el-input__inner" name="email" maxlength="254" required aria-label="领取邮箱"
+                                   placeholder="请输入邮箱" autocomplete="email" autocapitalize="none" spellcheck="false">
+                            <button type="button" id="claim-send">发送验证码</button>
+                        </div>
+                        <div class="mail-line" id="claim-code" hidden>
+                            <input type="text" class="el-input__inner" name="code" maxlength="6" pattern="[0-9]{6}" inputmode="numeric"
+                                   aria-label="邮箱验证码" placeholder="6 位验证码" autocomplete="one-time-code">
+                            <button type="submit" id="claim-verify">验证邮箱</button>
+                        </div>
+                    </div>
+                    <div class="mail-confirmed" id="claim-confirmed" <?= $verified === '' ? 'hidden' : '' ?>>
+                        <span><i class="fa fa-check-circle" aria-hidden="true"></i> <strong><?= htmlspecialchars($verified,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?></strong> 已验证</span>
+                        <button type="button" id="claim-switch">切换邮箱</button>
+                    </div>
+                    <p class="mail-status" role="status">领取记录将关联此邮箱，首次激活请使用领取时填写的设备。</p>
+                    <noscript>请开启 JavaScript 后验证邮箱。</noscript>
+                </form>
+                <form method="POST" action="kami.php" id="claim-form" aria-label="卡密领取">
+                    <input type="hidden" name="action" value="claim">
+                    <input type="hidden" name="csrf" value="<?= $csrf ?>">
+                    <input type="hidden" name="buyer" value="<?= htmlspecialchars($verified, ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?>">
                     <div class="el-form-item">
                         <label for="batchSelect" class="el-form-item__label is-required">选择领取活动</label>
                         <div class="el-input">
@@ -1884,7 +1993,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
                             <select name="batch_id" id="batchSelect" required class="el-select" style="padding-left: 35px;" onchange="updateBatchInfo()">
                                 <option value="">请选择活动</option>
                                 <?php foreach ($activeBatches as $batch): 
-                                    $remaining = $batch['total_count'] - $batch['used_count'];
+                                    $remaining = (int)$batch['available'];
                                 ?>
                                 <option value="<?= (int)$batch['id'] ?>" <?= (int)$batch['id'] === $batchId ? 'selected' : '' ?>
                                         data-total="<?php echo $batch['total_count']; ?>"
@@ -1893,7 +2002,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
                                         data-type="<?php echo CardKeyClaim::getTypeName($batch['batch_type']); ?>"
                                         data-days="<?php echo $batch['expire_days']; ?>"
                                         data-remark="<?php echo htmlspecialchars($batch['remark']); ?>"
-                                        data-password="<?= !empty($batch['password']) ? '1' : '' ?>">
+                                        data-password="<?= (string)($batch['password'] ?? '') !== '' ? '1' : '' ?>">
                                     <?php echo htmlspecialchars($batch['batch_name']); ?> (剩余<?php echo $remaining; ?>张)
                                 </option>
                                 <?php endforeach; ?>
@@ -1979,7 +2088,7 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
                         </div>
                     </div>
 
-                    <button type="submit" class="el-button el-button--primary">
+                    <button type="submit" class="el-button el-button--primary" id="claim-submit" <?= $verified === '' ? 'disabled' : '' ?>>
                         <i class="fa fa-gift"></i> 立即领取
                     </button>
                 </form>
@@ -1993,10 +2102,10 @@ $udidEnabled = !$success && $claimEnabled === '1' && !empty($activeBatches)
             </div>
             <div class="el-card__body">
                 <ul style="margin-left: 20px; color: #606266; font-size: 14px; line-height: 1.8;">
-                    <li>请选择可用的领取活动</li>
+                    <li>请先验证领取邮箱，再选择可用的领取活动。</li>
                     <li><?= $udidEnabled ? '在 Safari 中点「获取 UDID」，或手动填写设备 UDID' : '请手动填写设备 UDID' ?>（支持 8 位-16 位或 40 位十六进制）</li>
                     <li>领取成功后，点击「去激活」即可在首页自动填好卡密和 UDID，也可复制卡密留存</li>
-                    <li>卡密一经领取无法重复获取</li>
+                    <li>找回卡密或补发邮件，请在「我的订单 → 领取记录」验证领取邮箱，无需重复领取</li>
                 </ul>
             </div>
         </div>

@@ -1,683 +1,366 @@
 <?php
-// Modified from XooUooX/iOS_AppStore (Ning.Si): full device IDs and verified order emails in the admin list.
-/**
- * 后台管理 - 卡密管理
- */
-require_once __DIR__ . '/../config.php';
-require_once __DIR__ . '/../includes/class.database.php';
-require_once __DIR__ . '/../includes/class.cardkey.php';
-require_once __DIR__ . '/common.php';
-
+// Modified from XooUooX/iOS_AppStore (Ning.Si): distribution-aware card administration.
+require_once __DIR__.'/../config.php';
+require_once __DIR__.'/../includes/class.database.php';
+require_once __DIR__.'/common.php';
 checkAdminLogin();
+require_once __DIR__.'/../includes/xgp-card-admin.php';
+require_once __DIR__.'/../includes/xgp-manual-issue.php';
+header('Cache-Control: private, no-store');
+header('Referrer-Policy: same-origin');
 
-$cardKey = new CardKey();
-$message = '';
-
-// 批量生成卡密
-if (isset($_POST['action']) && $_POST['action'] === 'generate') {
-    $count = intval($_POST['count'] ?? 10);
-    $type = intval($_POST['type'] ?? 1);
-    $expireDays = intval($_POST['expire_days'] ?? 30);
-    $remark = $_POST['remark'] ?? '';
-    $prefix = $_POST['prefix'] ?? '';
-    
-    if ($count > 0 && $count <= 1000) {
-        $result = $cardKey->batchGenerate($count, $type, $expireDays, $remark, $prefix);
-        if ($result['success']) {
-            $message = showMessage("成功生成 {$result['generated']} 张卡密");
-            logOperation('生成卡密', "生成 {$result['generated']} 张卡密");
-            // 保存生成的卡密到 session，用于弹窗显示
-            $_SESSION['generated_keys'] = $result['keys'];
-            $_SESSION['generated_count'] = $result['generated'];
+function ckEsc($s): string { return htmlspecialchars((string)$s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'); }
+// One dispatch per rendered page, without invalidating other open admin tabs.
+function ckDispatchFields(string $action,string $requestId): void { ?>
+    <?= csrfField() ?><input type="hidden" name="action" value="<?= ckEsc($action) ?>">
+    <input type="hidden" name="request_id" value="<?= ckEsc($requestId) ?>">
+<?php }
+function ckConsumeDispatch(array $input): void {
+    $id=$input['request_id']??null;
+    if (($input['confirmed']??null)!=='yes') throw new InvalidArgumentException('请先核对收件邮箱并确认操作。');
+    if (!is_string($id) || !preg_match('/\A[0-9a-f]{32}\z/',$id) || empty($_SESSION['ck_dispatch'][$id])) {
+        throw new InvalidArgumentException('请求已提交或页面已过期，请先查看手动发卡记录，避免重复发卡。');
+    }
+    unset($_SESSION['ck_dispatch'][$id]);
+}
+function ckOptions(array $items,$selected): string {
+    $html='';
+    foreach ($items as $id=>$text) {
+        $html.='<option value="'.ckEsc($id).'"'.((string)$id===(string)$selected?' selected':'').'>'.ckEsc($text).'</option>';
+    }
+    return $html;
+}
+function ckTermFields(): void {
+    $options=CardKey::typeOptions();
+    ?>
+    <div class="ck-pair">
+        <label>卡密类型<select class="form-control" name="type" data-ck-term required><?= ckOptions($options,1) ?></select></label>
+        <label>有效期（天）<input class="form-control" type="number" name="expire_days" min="1" max="36500" step="1" value="30" required></label>
+    </div>
+    <small style="display:block;margin-top:6px">天卡可设 1–36500 个整天，周卡固定 7 天。</small>
+<?php }
+function ckHead(string $title): void { ?>
+    <header><h3><?= ckEsc($title) ?></h3><button class="ck-x" type="button" aria-label="关闭" data-ck-close>×</button></header>
+<?php }
+function ckFoot(string $submit): void { ?>
+    <footer><button type="button" class="btn btn-secondary" data-ck-close>取消</button><button type="submit" class="btn btn-primary"><?= ckEsc($submit) ?></button></footer>
+<?php }
+$filters=XgpCardAdmin::filters($_GET);
+$page=max(1,(int)($_GET['page']??1));
+$base='card_keys.php?'.http_build_query($filters);
+$back=$base.'&page='.$page;
+try {
+    $db=Database::getInstance();
+    $admin=new XgpCardAdmin($db);
+    if ($_SERVER['REQUEST_METHOD']==='POST') {
+        if (!is_string($_POST['csrf_token']??null) || !validateCsrfToken($_POST['csrf_token'])) throw new InvalidArgumentException('页面已过期，请刷新后重试。');
+        $action=$_POST['action']??'';
+        if (!is_string($action)) throw new InvalidArgumentException('操作无效。');
+        if ($action==='export') {
+            $admin->export($_POST,$filters);
+            exit;
+        }
+        if ($action==='manual_issue' || $action==='manual_resend') {
+            if ($action==='manual_issue') $back='card_keys.php?source=grant';
+            ckConsumeDispatch($_POST);
+            $message=$action==='manual_issue'?xgpManualIssue($db,$_POST):xgpManualAdminResend($db,$_POST);
+        } elseif ($action==='generate') {
+            $keys=$admin->generate($_POST);
+            $_SESSION['ck_generated']=$keys;
+            $message='已生成 '.count($keys).' 张卡密。';
+            $back='card_keys.php';
+        } elseif (str_starts_with($action,'group_')) {
+            $message=$admin->changeGroup($action,$_POST);
+            if ($action==='group_remove' && $filters['group']===(string)$_POST['group_id']) $back='card_keys.php';
         } else {
-            $message = showMessage($result['message'], 'danger');
+            $message=$admin->mutate($action,$_POST);
         }
-    } else {
-        $message = showMessage('生成数量必须在1-1000之间', 'danger');
+        logOperation('卡密管理',$message);
+        redirectAfterPost($back,$message);
     }
-}
-
-// 删除卡密
-if (isset($_GET['delete'])) {
-    $keyToDelete = $_GET['delete'];
-    $cardKey->delete($keyToDelete);
-    $message = showMessage('卡密已删除');
-    logOperation('删除卡密', "删除卡密: {$keyToDelete}");
-}
-
-// 禁用卡密
-if (isset($_GET['disable'])) {
-    $keyToDisable = $_GET['disable'];
-    $cardKey->disable($keyToDisable);
-    $message = showMessage('卡密已禁用');
-    logOperation('禁用卡密', "禁用卡密: {$keyToDisable}");
-}
-
-// 导出卡密
-if (isset($_GET['export'])) {
-    $exportType = $_GET['export'];
-    $exportStatus = isset($_GET['export_status']) ? intval($_GET['export_status']) : null;
-    $exportIds = isset($_GET['export_ids']) ? array_filter(explode(',', $_GET['export_ids'])) : [];
-    $exportFormat = $_GET['format'] ?? 'csv'; // 默认CSV格式
-    
-    // 构建查询条件
-    $where = '1=1';
-    $params = [];
-    
-    if ($exportType === 'selected' && !empty($exportIds)) {
-        // 直接拼接卡密列表到SQL中（卡密是安全的字符串）
-        $escapedKeys = array_map(function($key) { 
-            return "'" . addslashes($key) . "'"; 
-        }, $exportIds);
-        $where .= " AND card_key IN (" . implode(',', $escapedKeys) . ")";
-    } elseif ($exportType === 'filtered' && $exportStatus !== null) {
-        $where .= " AND status = ?";
-        $params[] = $exportStatus;
-    } elseif ($exportType === 'unused') {
-        $where .= " AND status = 0";
-    } elseif ($exportType === 'used') {
-        $where .= " AND status = 1";
+    $list=$admin->listing($filters,$page);
+    $groups=$admin->groups();
+} catch (Throwable $e) {
+    if (headers_sent()) exit;
+    $error=$e instanceof InvalidArgumentException?$e->getMessage():'卡密管理暂时不可用，请检查数据库连接及建表权限。';
+    if (!($e instanceof InvalidArgumentException) && in_array($action??'',['manual_issue','manual_resend'],true)) {
+        $error='暂时无法确认发送结果。请先核对手动发卡记录和发信队列，不要重复发卡。';
     }
-    
-    // 添加搜索条件
-    if (!empty($keyword)) {
-        $where .= " AND (card_key LIKE ? OR remark LIKE ? OR bind_device_id LIKE ?)";
-        $params[] = "%$keyword%";
-        $params[] = "%$keyword%";
-        $params[] = "%$keyword%";
-    }
-    
-    // 获取数据
-    $db = Database::getInstance();
-    $sql = "SELECT card_key, card_type, expire_days, status, bind_device_id, create_time, remark FROM " . $db->getTable('card_keys') . " WHERE $where ORDER BY id DESC";
-    $exportData = $db->fetchAll($sql, $params);
-    
-    // 调试：如果没有数据，输出错误信息
-    if (empty($exportData)) {
-        error_log("Export debug: SQL=$sql, Params=" . json_encode($params) . ", exportIds=" . json_encode($exportIds));
-        // 输出调试信息到导出文件
-        echo "Debug: exportType=$exportType, exportIds=" . json_encode($exportIds) . "\n";
-        echo "Debug: SQL=$sql\n";
-        echo "Debug: Params=" . json_encode($params) . "\n";
-    }
-    
-    if ($exportFormat === 'txt') {
-        // 生成TXT格式 - 只导出卡密，每行一个
-        $filename = 'card_keys_' . date('Ymd_His') . '.txt';
-        header('Content-Type: text/plain; charset=utf-8');
-        header('Content-Disposition: attachment; filename=' . $filename);
-        
-        foreach ($exportData as $row) {
-            echo $row['card_key'] . "\n";
-        }
-    } else {
-        // 生成CSV格式
-        $filename = 'card_keys_' . date('Ymd_His') . '.csv';
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename=' . $filename);
-        
-        // 添加BOM以支持Excel中文
-        echo "\xEF\xBB\xBF";
-        
-        // 输出表头
-        echo "卡密,类型,有效期(天),状态,绑定设备,创建时间,备注\n";
-        
-        // 输出数据
-        foreach ($exportData as $row) {
-            $statusText = $row['status'] == 0 ? '未使用' : ($row['status'] == 1 ? '已使用' : '已禁用');
-            $typeText = CardKey::getTypeName($row['card_type']);
-            echo sprintf("%s,%s,%s,%s,%s,%s,%s\n",
-                $row['card_key'],
-                $typeText,
-                $row['expire_days'],
-                $statusText,
-                $row['bind_device_id'] ?: '-',
-                $row['create_time'],
-                str_replace([",", "\n", "\r"], ["，", " ", ""], $row['remark'] ?: '-')
-            );
-        }
-    }
+    if ($_SERVER['REQUEST_METHOD']==='POST') redirectAfterPost($back,$error,'danger');
+    renderHeader('卡密管理','card_keys');
+    echo showMessage($error,'danger');
+    renderFooter();
     exit;
 }
-
-// 只查询当前页的已付款正式订单，不按设备或备注推断买家，也不初始化支付或邮件表。
-function xgpAdminCardEmails($db, array $cards): array {
-    if (!$cards) return [];
-    require_once __DIR__ . '/../includes/xgp-mail.php';
-
-    $keys = array_column($cards, 'card_key', 'id');
-    $marks = implode(',', array_fill(0, count($keys), '?'));
-    $orders = $db->getTable('xgp_pay_orders');
-    $owners = xgpMailTable($db, 'orders');
-    $buyers = xgpMailTable($db, 'buyers');
-    $sql = "SELECT o.card_id, o.card_hash, o.order_no, o.token_hash, m.buyer, m.proof, b.address
-            FROM $orders o JOIN $owners m ON m.order_no = o.order_no
-            JOIN $buyers b ON b.buyer = m.buyer
-            WHERE o.card_id IN ($marks) AND o.sandbox = 0 AND o.plan_id > 0 AND o.paid_at IS NOT NULL";
-    try {
-        $rows = xgpMailSql($db, $sql, array_keys($keys))->fetchAll(PDO::FETCH_ASSOC);
-    } catch (PDOException $e) {
-        if ($e->getCode() === '42S02' || (xgpMailSqlite($db) && str_contains($e->getMessage(), 'no such table'))) return [];
-        throw $e;
-    }
-
-    $emails = [];
-    foreach ($rows as $row) {
-        $id = $row['card_id'];
-        $number = $row['order_no'];
-        $buyer = $row['buyer'];
-        // 即使卡密删除后 ID 被复用，也不能显示原订单的邮箱。
-        if (!preg_match('/\A[0-9A-F]{32}\z/', $number)
-            || !hash_equals((string)$row['card_hash'], hash('sha256', $keys[$id]))) continue;
-        try {
-            $token = xgpMailOpen('proof:' . $number . ':' . $buyer, $row['proof']);
-            if (!hash_equals($row['token_hash'], hash('sha256', $token))) continue;
-            $email = xgpSmtpNormalizeEmail(xgpMailOpen('address:' . $buyer, $row['address']));
-            if (hash_equals($buyer, xgpMailHash($email))) $emails[$id] = $email;
-        } catch (RuntimeException | InvalidArgumentException $e) {
-            // 单条凭证或邮箱不可读时保留其余行。
-            continue;
-        }
-    }
-    return $emails;
+$manualReady=false;
+$manualPlans=[];
+$manualUnavailable=false;
+try {
+    $manualReady=xgpManualReady($db);
+    $manualPlans=xgpManualPlans($db);
+} catch (Throwable $e) {
+    // A mail or plan configuration error must not disable existing card tools.
+    $manualUnavailable=true;
 }
-
-$page = intval($_GET['page'] ?? 1);
-$status = $_GET['status'] ?? '';
-$keyword = $_GET['keyword'] ?? '';
-$list = $cardKey->getList($page, 20, $status !== '' ? intval($status) : null, $keyword);
-$cardEmails = xgpAdminCardEmails(Database::getInstance(), $list['list']);
-
-renderHeader('卡密管理', 'card_keys');
+$requestId=bin2hex(random_bytes(16));
+$_SESSION['ck_dispatch']=array_slice($_SESSION['ck_dispatch']??[],-15,null,true);
+$_SESSION['ck_dispatch'][$requestId]=true;
+$keys=$_SESSION['ck_generated']??[];
+unset($_SESSION['ck_generated']);
+$groupNames=[0=>'未分组']+array_column($groups,'name','id');
+$counts=$list['counts'];
+$states=XgpCardAdmin::STATES;
+$sources=XgpCardAdmin::SOURCES;
+$limits=[20,50,100,150,200];
+renderHeader('卡密管理','card_keys');
+echo getPrgMessage();
 ?>
-
-<?php echo $message; ?>
-
-<!-- 生成卡密结果弹窗 -->
-<?php if (isset($_SESSION['generated_keys']) && !empty($_SESSION['generated_keys'])): ?>
-<div id="generatedKeysModal" class="modal-overlay" style="display: flex;">
-    <div class="modal" style="max-width: 600px; max-height: 80vh; display: flex; flex-direction: column;">
-        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
-            <h3><i class="fa fa-check-circle" style="color: var(--el-color-success); margin-right: 8px;"></i>卡密生成成功</h3>
-            <button type="button" class="btn btn-secondary" onclick="closeGeneratedKeysModal()" style="padding: 6px 12px;">✕</button>
-        </div>
-        <div class="modal-body" style="overflow-y: auto; flex: 1;">
-            <div class="alert alert-success" style="margin-bottom: 16px;">
-                <i class="fa fa-info-circle"></i> 成功生成 <strong><?php echo $_SESSION['generated_count']; ?></strong> 张卡密
-            </div>
-            <div class="form-group">
-                <label style="display: flex; justify-content: space-between; align-items: center;">
-                    <span>生成的卡密列表</span>
-                    <button type="button" class="btn btn-sm btn-primary" onclick="copyAllKeys()">
-                        <i class="fa fa-copy"></i> 复制全部
-                    </button>
-                </label>
-                <textarea id="generatedKeysTextarea" class="form-control" readonly style="min-height: 200px; font-family: monospace; font-size: 13px; line-height: 1.8; resize: vertical;"><?php echo implode("\n", $_SESSION['generated_keys']); ?></textarea>
-            </div>
-        </div>
-        <div class="modal-footer" style="flex-shrink: 0; display: flex; gap: 10px; justify-content: flex-end;">
-            <button type="button" class="btn btn-primary" onclick="copyAllKeys()">
-                <i class="fa fa-copy"></i> 复制全部卡密
-            </button>
-            <button type="button" class="btn btn-secondary" onclick="closeGeneratedKeysModal()">关闭</button>
+<section class="ck" id="ck-manager">
+    <div class="ck-top">
+        <h2>卡密列表 <small>共 <?= $counts[''] ?> 张</small></h2>
+        <div class="ck-actions">
+            <button type="button" class="btn btn-secondary" data-open="ck-groups">分组管理</button>
+            <button type="button" class="btn btn-secondary" data-open="ck-export">导出</button>
+            <button type="button" class="btn ck-dispatch" data-open="ck-manual">手动发卡</button>
+            <button type="button" class="btn btn-primary" data-open="ck-generate"><span aria-hidden="true">＋</span> 批量生成</button>
         </div>
     </div>
-</div>
-<?php 
-    // 清除 session 中的生成数据
-    unset($_SESSION['generated_keys']);
-    unset($_SESSION['generated_count']);
-endif; 
-?>
-
-<!-- 卡密列表 -->
-<div class="panel">
-    <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center;">
-        <h2>卡密列表</h2>
-        <div style="display: flex; gap: 10px;">
-            <button type="button" class="btn btn-secondary" onclick="openExportModal()">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: inline; margin-right: 6px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                导出
-            </button>
-            <button type="button" class="btn btn-primary" onclick="document.getElementById('generateModal').style.display='flex'">+ 批量生成卡密</button>
+    <nav class="ck-stats" aria-label="按卡密状态筛选">
+    <?php foreach ($states as $state=>$label):
+        $active=$state===$filters['status'];
+        $url='card_keys.php?'.http_build_query(['status'=>$active?'':$state]+$filters); ?>
+        <a href="<?= ckEsc($url) ?>" class="ck-<?= $state ?>" <?= $active?'aria-current="true"':'' ?>>
+            <span><?= $label ?></span><strong><?= $counts[$state] ?></strong>
+        </a>
+    <?php endforeach; ?>
+    </nav>
+    <form method="get" id="ck-filters">
+        <select class="form-control" aria-label="卡密状态" name="status"><?= ckOptions([''=>'全部状态']+$states,$filters['status']) ?></select>
+        <select class="form-control" aria-label="分组" name="group"><?= ckOptions([''=>'全部分组']+$groupNames,$filters['group']) ?></select>
+        <select class="form-control" aria-label="来源" name="source"><?= ckOptions([''=>'全部来源']+$sources,$filters['source']) ?></select>
+        <input type="search" aria-label="搜索卡密" class="form-control" name="keyword" placeholder="卡密、UDID、完整邮箱或备注" value="<?= ckEsc($filters['keyword']) ?>" maxlength="255">
+        <input type="hidden" name="limit" value="<?= $filters['limit'] ?>">
+        <button class="btn btn-primary" type="submit">搜索</button>
+        <a class="ck-link" href="card_keys.php">重置</a>
+    </form>
+    <div class="ck-tools">
+        <label><input type="checkbox" id="ck-all" <?= !$list['rows']?'disabled':'' ?>> 全选本页</label>
+        <span id="ck-count" aria-live="polite">共 <?= $list['total'] ?> 张</span>
+        <div class="ck-actions">
+            <button data-act="edit" class="btn btn-sm btn-secondary" disabled>批量修改</button>
+            <button data-act="disable" class="btn btn-sm btn-secondary" disabled>批量禁用</button>
+            <button data-act="enable" class="btn btn-sm btn-secondary" hidden>批量恢复</button>
+            <button data-act="delete" class="btn btn-sm ck-danger" disabled>批量删除</button>
         </div>
+        <select class="form-control" aria-label="每页条数" id="ck-limit"><?= ckOptions(array_combine($limits,array_map(fn($i)=>"每页 $i 张",$limits)),$filters['limit']) ?></select>
     </div>
-    <div class="panel-body card-list-panel">
-        <div class="search-box">
-            <form method="GET" style="display: flex; gap: 12px; flex: 1; align-items: center;">
-                <select name="status" class="form-control" style="width: 110px; flex-shrink: 0;">
-                    <option value="">全部状态</option>
-                    <option value="0" <?php echo $status === '0' ? 'selected' : ''; ?>>未使用</option>
-                    <option value="1" <?php echo $status === '1' ? 'selected' : ''; ?>>已使用</option>
-                    <option value="2" <?php echo $status === '2' ? 'selected' : ''; ?>>已禁用</option>
-                </select>
-                <input type="text" name="keyword" class="form-control" placeholder="搜索卡密/备注/设备" value="<?php echo htmlspecialchars($keyword); ?>" style="flex: 1; min-width: 300px;">
-                <button type="submit" class="btn btn-primary" style="flex-shrink: 0;">搜索</button>
-            </form>
-        </div>
-
-        <div class="table-container">
-            <table class="table card-list">
-                <thead>
-                    <tr>
-                        <th style="width: 40px;"><input type="checkbox" id="selectAll" onclick="toggleSelectAll()"></th>
-                        <th>卡密</th>
-                        <th>类型</th>
-                        <th>有效期</th>
-                        <th>状态</th>
-                        <th>绑定设备</th>
-                        <th>创建时间</th>
-                        <th>邮箱</th>
-                        <th>备注</th>
-                        <th>操作</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach ($list['list'] as $item): ?>
-                    <tr>
-                        <td><input type="checkbox" name="card_select[]" value="<?php echo htmlspecialchars($item['card_key']); ?>" class="card-checkbox"></td>
-                        <td><code><?php echo htmlspecialchars($item['card_key']); ?></code></td>
-                        <td><?php echo CardKey::getTypeName($item['card_type']); ?></td>
-                        <td><?php echo $item['expire_days']; ?>天</td>
-                        <td>
-                            <?php
-                            $statusClass = '';
-                            switch ($item['status']) {
-                                case 0: $statusClass = 'badge-secondary'; break;
-                                case 1: $statusClass = 'badge-success'; break;
-                                case 2: $statusClass = 'badge-danger'; break;
-                            }
-                            ?>
-                            <span class="badge <?php echo $statusClass; ?>"><?php echo CardKey::getStatusName($item['status']); ?></span>
-                        </td>
-                        <td class="card-device"><?php echo htmlspecialchars($item['bind_device_id'] ?: '-', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
-                        <td class="card-created"><?php echo $item['create_time']; ?></td>
-                        <td class="card-email"><?php echo htmlspecialchars($cardEmails[$item['id']] ?? '-', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></td>
-                        <td class="card-remark"><?php echo htmlspecialchars($item['remark'] ?: '-'); ?></td>
-                        <td>
-                            <?php if ($item['status'] != 2): ?>
-                            <a href="?disable=<?php echo urlencode($item['card_key']); ?>&page=<?php echo $page; ?>" class="btn btn-sm btn-secondary" onclick="return confirm('确定禁用此卡密？')">禁用</a>
-                            <?php endif; ?>
-                            <a href="?delete=<?php echo urlencode($item['card_key']); ?>&page=<?php echo $page; ?>" class="btn btn-sm btn-danger" onclick="return confirm('确定删除此卡密？此操作不可恢复！')">删除</a>
-                        </td>
-                    </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </div>
-
-        <?php echo pagination($list['page'], $list['pages'], "?status={$status}&keyword=" . urlencode($keyword)); ?>
+    <div class="ck-table">
+        <table id="ck-list">
+        <thead><tr><th aria-label="选择"></th><th>卡密 / 分组</th><th>类型 / 有效期</th><th>状态 / 来源</th><th>设备 UDID / 邮箱</th><th>创建时间 / 激活时间</th><th>备注</th><th>操作</th></tr></thead>
+        <tbody>
+        <?php foreach ($list['rows'] as $r):
+            $id=(int)$r['id'];
+            $state=$r['state'];
+            $enabled=$state!=='disabled';
+            $canEnable=!$enabled && $r['disabled_from']!==null;
+            $grant=$r['source']==='grant';
+            $plan=$grant?(string)($r['grant_name']??''):'';
+            $detail=$r['received']?'领取：'.$r['received']:'';
+            if ($r['activated']) $detail='到期：'.($r['expires']?:'暂无记录');
+            if ($grant) $detail=trim('手动发卡 · '.$plan.' · '.$r['grant_time']."\n".$detail); ?>
+            <tr data-id="<?= $id ?>" data-state="<?= $state ?>" data-unused="<?= (int)$r['unused'] ?>" data-enable="<?= (int)$canEnable ?>"
+                data-group="<?= (int)$r['group_id'] ?>" data-note="<?= ckEsc($r['edit_note']) ?>" data-type="<?= (int)$r['card_type'] ?>" data-days="<?= (int)$r['expire_days'] ?>"
+                data-info="<?= ckEsc($detail) ?>" data-source="<?= $r['source'] ?>" data-device="<?= (int)$r['has_device'] ?>"
+                data-can-mail="<?= (int)xgpCardEmailEditable($r) ?>" data-email="<?= ckEsc($r['email']) ?>"
+                data-issued="<?= (int)$r['claimed'] ?>" data-activated="<?= (int)$r['activated'] ?>">
+                <td><input type="checkbox" aria-label="选择第 <?= $id ?> 号卡密" class="ck-pick" value="<?= ckEsc($r['version']) ?>"></td>
+                <td class="ck-key"><code><?= ckEsc($r['card_key']) ?></code><small><?= ckEsc($r['group_name']??'未分组') ?></small></td>
+                <td data-label="类型"><?= ckEsc($plan!==''?$plan:CardKey::getTypeName($r['card_type'])) ?><small><?php
+                    if ($plan!=='' && in_array((int)$r['card_type'],[CardKey::TYPE_DAY,CardKey::TYPE_WEEK],true)) {
+                        echo ckEsc(CardKey::getTypeName($r['card_type'])).' · ';
+                    }
+                ?><?= (int)$r['card_type']===4?'永久有效':(int)$r['expire_days'].' 天' ?></small></td>
+                <td data-label="状态"><span class="ck-badge ck-<?= $state ?>"><?= $states[$state] ?></span><small><?= $sources[$r['source']] ?></small></td>
+                <td data-label="绑定信息" class="ck-binding"><code><?= ckEsc($r['udid']?:'—') ?></code><small><?= ckEsc($r['email']?:'—') ?></small></td>
+                <td data-label="创建 / 激活" class="ck-times"><?= ckEsc($r['create_time']?:'—') ?><small><?= ckEsc($r['use_time']?:($r['activated']?'时间未记录':'未激活')) ?></small></td>
+                <td data-label="备注" class="ck-note"><?= ckEsc($r['edit_note']!==''?$r['edit_note']:($r['sold']?'':'—')) ?><?php if ($r['sold']): ?><small><?= ckEsc($r['remark']) ?></small><?php endif; ?></td>
+                <td><div class="ck-actions">
+                    <button class="ck-link" data-act="edit">编辑</button>
+                    <?php if ($grant && in_array($state,['pending','active'],true) && $r['email']!==''): ?>
+                    <button data-act="resend" data-plan="<?= ckEsc($plan) ?>" <?= $manualReady?'':'disabled title="请先启用发件服务"' ?>>补发</button>
+                    <?php endif; ?>
+                    <?php if ($enabled && $state!=='reserved'): ?><button data-act="disable">禁用</button>
+                    <?php elseif ($canEnable): ?><button data-act="enable">恢复</button><?php endif; ?>
+                    <button data-act="delete">删除</button>
+                </div></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody></table>
+        <?php if (!$list['rows']): ?><p class="ck-empty">暂无符合条件的卡密</p><?php endif; ?>
     </div>
-</div>
+    <?= pagination($list['page'],$list['pages'],$base) ?>
+</section>
 
-<!-- 批量生成卡密弹窗 -->
-<div id="generateModal" class="modal-overlay" style="display: none;">
-    <div class="modal" style="max-width: 500px;">
-        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <h3>批量生成卡密</h3>
-            <button type="button" class="btn btn-secondary" onclick="document.getElementById('generateModal').style.display='none'" style="padding: 6px 12px;">✕</button>
-        </div>
-        <div class="modal-body">
-            <form method="POST">
-                <input type="hidden" name="action" value="generate">
-                <div class="form-group">
-                    <label>生成数量</label>
-                    <input type="number" name="count" class="form-control" value="10" min="1" max="1000">
-                </div>
-                <div class="form-group">
-                    <label>卡密类型</label>
-                    <select name="type" class="form-control" id="cardType" onchange="updateCardType()">
-                        <option value="1">月卡</option>
-                        <option value="2">季卡</option>
-                        <option value="3">年卡</option>
-                        <option value="4">永久</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>有效期（天）</label>
-                    <input type="number" id="expireInput" name="expire_days" class="form-control" value="30" min="1" style="flex: 1;">
-                    <small style="color: var(--gray-500);">输入天数：月卡=30天，季卡=90天，年卡=365天，永久=36500天</small>
-                </div>
-                <div class="form-group">
-                    <label>卡密前缀</label>
-                    <input type="text" name="prefix" class="form-control" placeholder="可选，如: VIP-" style="text-transform: uppercase;">
-                    <small style="color: var(--gray-500);">生成的卡密将以此开头，如: VIP-ABC123</small>
-                </div>
-                <div class="form-group">
-                    <label>备注</label>
-                    <input type="text" name="remark" class="form-control" placeholder="可选">
-                </div>
-                <div style="display: flex; gap: 10px; margin-top: 20px;">
-                    <button type="submit" class="btn btn-primary">生成卡密</button>
-                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('generateModal').style.display='none'">取消</button>
-                </div>
-            </form>
-        </div>
+<dialog class="ck-modal" id="ck-manual" aria-label="手动发卡">
+<?php if ($manualUnavailable || !$manualReady || !$manualPlans): ?>
+    <?php ckHead('手动发卡'); ?>
+    <div class="ck-body">
+        <?php if ($manualUnavailable): ?>
+            <p>暂时无法读取发卡设置，请稍后刷新重试。其他卡密管理功能仍可使用。</p>
+        <?php else: ?>
+            <?php if (!$manualReady): ?><p>请先到 <a class="ck-link" href="mail.php">邮件中心</a> 配置并启用发件服务。</p><?php endif; ?>
+            <?php if (!$manualPlans): ?><p>暂无可用套餐，请先到 <a class="ck-link" href="payments.php?tab=products">套餐管理</a> 添加套餐。</p><?php endif; ?>
+        <?php endif; ?>
     </div>
-</div>
-
-<!-- 导出卡密模态框 -->
-<div class="modal-overlay" id="exportModal" style="display: none;">
-    <div class="modal">
-        <form method="GET" id="exportForm">
-            <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--gray-200);">
-                <h3 style="margin: 0; font-size: 18px; font-weight: 600;">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: inline; margin-right: 8px; vertical-align: middle;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    导出卡密
-                </h3>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('exportModal').style.display='none'" style="padding: 4px 12px; font-size: 18px; line-height: 1;">✕</button>
+    <footer><button type="button" class="btn btn-secondary" data-ck-close>关闭</button></footer>
+<?php else: ?>
+<form method="post">
+    <?php ckDispatchFields('manual_issue',$requestId); ckHead('手动发卡'); ?>
+    <input type="hidden" name="revision">
+    <div class="ck-body" id="ck-manual-fields">
+        <p class="ck-hint">每次发放 1 张新卡，不计入营收。首次激活时绑定设备并开始计算有效期。<a class="ck-link" href="mail.php?tab=template&amp;type=grant" target="_blank" rel="noopener">预览邮件模板 ↗</a></p>
+        <label>收件邮箱<input type="email" name="email" class="form-control" placeholder="填写用户的邮箱" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></label>
+        <label>授权套餐<select class="form-control" name="plan_id" required>
+            <option value="">请选择套餐</option>
+            <?php foreach ($manualPlans as $plan):
+                $term=(int)$plan['days']===0?'永久有效':(int)$plan['days'].' 天';
+                $label=$plan['name'].' · '.$term.($plan['enabled']?'':'（已下架）'); ?>
+                <option value="<?= (int)$plan['id'] ?>" data-revision="<?= ckEsc($plan['revision']) ?>"><?= ckEsc($label) ?></option>
+            <?php endforeach; ?>
+        </select></label>
+        <label>卡密分组<select class="form-control" name="group_id"><?= ckOptions($groupNames,(int)$filters['group']) ?></select></label>
+        <label>后台备注<input class="form-control" name="note" maxlength="255" placeholder="选填，仅后台可见"></label>
+    </div>
+    <div class="ck-body" id="ck-manual-review" hidden>
+        <dl class="ck-summary">
+            <dt>收件邮箱</dt><dd id="ck-review-email"></dd>
+            <dt>授权套餐</dt><dd id="ck-review-plan"></dd>
+            <dt>卡密分组</dt><dd id="ck-review-group"></dd>
+            <dt>后台备注</dt><dd id="ck-review-note"></dd>
+        </dl>
+        <p>此邮箱将收到卡密，验证邮箱后可在「我的订单」中找回和补发。若发信失败，请在列表补发原卡。</p>
+        <label><input type="checkbox" name="confirmed" value="yes" required disabled> 已核对邮箱和套餐，确认发放 1 张新卡</label>
+    </div>
+    <footer>
+        <button type="button" class="btn btn-secondary" data-ck-close>取消</button>
+        <button type="button" class="btn btn-secondary" id="ck-manual-back" hidden>返回修改</button>
+        <button type="submit" class="btn btn-primary">下一步：核对信息</button>
+    </footer>
+</form>
+<?php endif; ?>
+</dialog>
+<dialog class="ck-modal" id="ck-resend" aria-label="补发原卡">
+<form method="post">
+    <?php ckDispatchFields('manual_resend',$requestId); ckHead('补发原卡'); ?>
+    <input type="hidden" name="card_id"><input type="hidden" name="version">
+    <input type="hidden" name="confirmed" value="yes">
+    <div class="ck-body">
+        <dl class="ck-summary">
+            <dt>收件邮箱</dt><dd id="ck-resend-email"></dd>
+            <dt>授权套餐</dt><dd id="ck-resend-plan"></dd>
+            <dt>卡密尾号</dt><dd id="ck-resend-tail"></dd>
+        </dl>
+        <p>仅向当前绑定邮箱重新发送原卡密，不生成新卡，不改变设备授权或有效期。</p>
+    </div>
+    <?php ckFoot('确认补发'); ?>
+</form>
+</dialog>
+<dialog class="ck-modal" id="ck-edit" aria-label="编辑卡密">
+<form method="post">
+    <?= csrfField() ?><input type="hidden" name="action" value="edit">
+    <?php ckHead('编辑卡密'); ?>
+    <div class="ck-body">
+        <p class="ck-hint" id="ck-target"></p>
+        <label><input type="checkbox" name="set_group"> 修改分组</label>
+        <select name="group_id" aria-label="目标分组" class="form-control"><?= ckOptions($groupNames,0) ?></select>
+        <label><input type="checkbox" name="set_note"> 修改备注</label>
+        <input type="text" name="note" class="form-control" aria-label="备注" placeholder="留空将清除备注" maxlength="255">
+        <div id="ck-email-box" hidden>
+            <label><input type="checkbox" name="set_email"> 修改绑定邮箱</label>
+            <input class="form-control" name="card_email" type="email" aria-label="绑定邮箱" placeholder="填写接收这张卡的邮箱" maxlength="254" autocomplete="off" required disabled>
+            <div id="ck-email-impact" hidden>
+                <p id="ck-email-summary"></p>
+                <label><input type="checkbox" name="ack_email" value="yes" required disabled> 已核对新邮箱，确认转移这张卡的记录</label>
             </div>
-            <div class="modal-body">
-                <div class="form-group">
-                    <label>导出范围</label>
-                    <select name="export" id="exportScope" class="form-control">
-                        <option value="all">全部卡密</option>
-                        <option value="unused">未使用卡密</option>
-                        <option value="used">已使用卡密</option>
-                        <option value="selected">选中卡密</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>导出格式</label>
-                    <div style="display: flex; gap: 20px; margin-top: 8px;">
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                            <input type="radio" name="format" value="csv" checked style="width: 18px; height: 18px;">
-                            <span>CSV 格式 (带详细信息)</span>
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                            <input type="radio" name="format" value="txt" style="width: 18px; height: 18px;">
-                            <span>TXT 格式 (仅卡密)</span>
-                        </label>
-                    </div>
-                </div>
-                <input type="hidden" name="export_ids" id="exportIds" value="">
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="document.getElementById('exportModal').style.display='none'">取消</button>
-                <button type="submit" class="btn btn-primary">开始导出</button>
-            </div>
+        </div>
+        <label><input type="checkbox" name="set_term"> 修改类型和有效期</label>
+        <fieldset><?php ckTermFields(); ?></fieldset>
+        <small id="ck-edit-note"></small>
+    </div>
+    <?php ckFoot('保存修改'); ?>
+</form>
+</dialog>
+<dialog class="ck-modal" id="ck-confirm" aria-label="确认操作">
+<form method="post">
+    <?= csrfField() ?><input type="hidden" name="action"><input type="hidden" name="confirm" value="yes">
+    <?php ckHead('确认操作'); ?>
+    <div class="ck-body">
+        <p class="ck-hint"></p><p id="ck-description"></p>
+        <ul id="ck-effects" hidden></ul>
+        <label id="ck-ack" hidden><input type="checkbox" name="ack_related" value="yes"> 我已核对关联影响，确认永久删除所选卡密</label>
+    </div>
+    <?php ckFoot('确认'); ?>
+</form>
+</dialog>
+<dialog class="ck-modal" id="ck-groups" aria-label="分组管理">
+    <?php ckHead('分组管理'); ?>
+    <div class="ck-body">
+        <form method="post" class="ck-group">
+            <?= csrfField() ?><input type="hidden" name="action" value="group_add">
+            <input type="text" class="form-control" aria-label="新分组名称" name="name" required maxlength="40" placeholder="新分组名称">
+            <button class="btn btn-primary" type="submit">添加分组</button>
         </form>
+        <small>分组只用于整理卡密，不改变领取活动或授权。移除分组后，卡密回到未分组。</small>
+        <?php foreach ($groups as $g): ?>
+        <form method="post" class="ck-group">
+            <?= csrfField() ?><input type="hidden" name="group_id" value="<?= (int)$g['id'] ?>">
+            <input type="hidden" name="original" value="<?= ckEsc($g['name']) ?>">
+            <input type="text" aria-label="分组名称" name="name" maxlength="40" class="form-control" required value="<?= ckEsc($g['name']) ?>">
+            <small><?= (int)$g['total'] ?> 张</small>
+            <button type="submit" name="action" value="group_rename" class="ck-link">重命名</button>
+            <button type="button" class="ck-link ck-red" data-remove-group>移除</button>
+        </form>
+        <?php endforeach; ?>
     </div>
-</div>
-
-<script>
-function updateCardType() {
-    var type = document.getElementById('cardType').value;
-    var input = document.getElementById('expireInput');
-    
-    if (type === '1') {
-        input.value = '30';   // 月卡
-    } else if (type === '2') {
-        input.value = '90';   // 季卡
-    } else if (type === '3') {
-        input.value = '365';  // 年卡
-    } else if (type === '4') {
-        input.value = '36500'; // 永久
-    }
-}
-
-// 全选/取消全选
-function toggleSelectAll() {
-    var selectAll = document.getElementById('selectAll');
-    var checkboxes = document.querySelectorAll('.card-checkbox');
-    checkboxes.forEach(function(cb) {
-        cb.checked = selectAll.checked;
-    });
-}
-
-// 显示/隐藏导出菜单
-function toggleExportMenu() {
-    var menu = document.getElementById('exportMenu');
-    if (menu.style.display === 'none' || menu.style.display === '') {
-        menu.style.display = 'block';
-    } else {
-        menu.style.display = 'none';
-    }
-}
-
-// 导出选中项
-function exportSelected() {
-    var checkboxes = document.querySelectorAll('.card-checkbox:checked');
-    if (checkboxes.length === 0) {
-        alert('请先选择要导出的卡密');
-        return;
-    }
-    var selectedKeys = [];
-    checkboxes.forEach(function(cb) {
-        selectedKeys.push(cb.value);
-    });
-    document.getElementById('exportIds').value = selectedKeys.join(',');
-    document.getElementById('exportScope').value = 'selected';
-    document.getElementById('exportModal').style.display = 'flex';
-}
-
-// 当导出范围改变时，自动获取选中的卡密
-function handleExportScopeChange() {
-    var scope = document.getElementById('exportScope').value;
-    if (scope === 'selected') {
-        var checkboxes = document.querySelectorAll('.card-checkbox:checked');
-        if (checkboxes.length === 0) {
-            alert('请先选择要导出的卡密');
-            document.getElementById('exportScope').value = 'all';
-            return;
-        }
-        var selectedKeys = [];
-        checkboxes.forEach(function(cb) {
-            selectedKeys.push(cb.value);
-        });
-        document.getElementById('exportIds').value = selectedKeys.join(',');
-    }
-}
-
-// 打开导出弹窗时，自动获取选中的卡密
-function openExportModal() {
-    var checkboxes = document.querySelectorAll('.card-checkbox:checked');
-    if (checkboxes.length > 0) {
-        var selectedKeys = [];
-        checkboxes.forEach(function(cb) {
-            selectedKeys.push(cb.value);
-        });
-        document.getElementById('exportIds').value = selectedKeys.join(',');
-        document.getElementById('exportScope').value = 'selected';
-    } else {
-        document.getElementById('exportIds').value = '';
-        document.getElementById('exportScope').value = 'all';
-    }
-    document.getElementById('exportModal').style.display = 'flex';
-}
-
-// 点击页面其他地方关闭导出菜单
-window.onclick = function(event) {
-    var modal = document.getElementById('generateModal');
-    if (event.target == modal) {
-        modal.style.display = 'none';
-    }
-    
-    var exportMenu = document.getElementById('exportMenu');
-    if (exportMenu && !event.target.closest('.dropdown')) {
-        exportMenu.style.display = 'none';
-    }
-}
-
-// 关闭生成卡密结果弹窗
-function closeGeneratedKeysModal() {
-    document.getElementById('generatedKeysModal').style.display = 'none';
-}
-
-// 复制单个卡密
-function copySingleKey(key) {
-    if (navigator.clipboard) {
-        navigator.clipboard.writeText(key).then(function() {
-            showCopyToast('卡密已复制');
-        }).catch(function() {
-            fallbackCopy(key);
-        });
-    } else {
-        fallbackCopy(key);
-    }
-}
-
-// 复制全部卡密
-function copyAllKeys() {
-    var textarea = document.getElementById('generatedKeysTextarea');
-    var allKeys = textarea.value;
-    
-    if (navigator.clipboard) {
-        navigator.clipboard.writeText(allKeys).then(function() {
-            showCopyToast('全部卡密已复制');
-        }).catch(function() {
-            fallbackCopyAll(textarea);
-        });
-    } else {
-        fallbackCopyAll(textarea);
-    }
-}
-
-// 降级复制方案 - 单个
-function fallbackCopy(text) {
-    var input = document.createElement('textarea');
-    input.value = text;
-    input.style.position = 'fixed';
-    input.style.left = '-9999px';
-    document.body.appendChild(input);
-    input.select();
-    try {
-        document.execCommand('copy');
-        showCopyToast('卡密已复制');
-    } catch (err) {
-        showCopyToast('复制失败，请手动复制', 'error');
-    }
-    document.body.removeChild(input);
-}
-
-// 降级复制方案 - 全部
-function fallbackCopyAll(textarea) {
-    textarea.select();
-    try {
-        document.execCommand('copy');
-        showCopyToast('全部卡密已复制');
-    } catch (err) {
-        showCopyToast('复制失败，请手动复制', 'error');
-    }
-}
-
-// 显示复制提示
-function showCopyToast(message, type) {
-    type = type || 'success';
-    var toast = document.createElement('div');
-    toast.style.cssText = 'position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: ' + (type === 'success' ? 'var(--el-color-success)' : 'var(--el-color-danger)') + '; color: white; padding: 12px 24px; border-radius: 8px; font-size: 14px; z-index: 9999; box-shadow: 0 4px 12px rgba(0,0,0,0.15); animation: slideDown 0.3s ease;';
-    toast.innerHTML = '<i class="fa fa-' + (type === 'success' ? 'check' : 'times') + '" style="margin-right: 8px;"></i>' + message;
-    document.body.appendChild(toast);
-    
-    setTimeout(function() {
-        toast.style.animation = 'slideUp 0.3s ease';
-        setTimeout(function() {
-            document.body.removeChild(toast);
-        }, 300);
-    }, 2000);
-}
-
-// 添加动画样式
-var style = document.createElement('style');
-style.textContent = `
-    @keyframes slideDown {
-        from { opacity: 0; transform: translateX(-50%) translateY(-20px); }
-        to { opacity: 1; transform: translateX(-50%) translateY(0); }
-    }
-    @keyframes slideUp {
-        from { opacity: 1; transform: translateX(-50%) translateY(0); }
-        to { opacity: 0; transform: translateX(-50%) translateY(-20px); }
-    }
-`;
-document.head.appendChild(style);
-</script>
-
-<style>
-/* 卡密管理页响应式优化 */
-.card-list-panel { padding-inline: 16px; }
-.card-list th, .card-list td { padding: 10px 8px; white-space: nowrap; }
-.card-list td { font-size: 13px; }
-.card-list .btn-sm { padding-inline: 10px; }
-.card-list .card-created { min-width: 90px; white-space: normal; }
-.card-list code, .card-list .card-device, .card-list .card-email, .card-list .card-remark {
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-.card-list code, .card-list .card-device, .card-list .card-remark {
-    font: 13px/1.6 ui-monospace, Consolas, monospace;
-}
-.card-list code { display: block; min-width: 16ch; }
-.card-list .card-device, .card-list .card-email { -webkit-user-select: all; user-select: all; }
-.card-list .card-device { min-width: calc(25ch + 16px); word-break: break-all; }
-.card-list .card-email { min-width: 12em; }
-.card-list .card-remark { min-width: calc(16ch + 16px); }
-
-@media (max-width: 1024px) {
-    .admin-main { margin-left: 0; }
-}
-
-@media (max-width: 768px) {
-    /* panel-header */
-    .panel-header {
-        flex-direction: column !important;
-        align-items: flex-start !important;
-        gap: 12px !important;
-    }
-    
-    .panel-header h2 {
-        font-size: 16px;
-        margin-bottom: 0;
-    }
-    
-    /* 按钮全宽 */
-    .panel-header .btn {
-        width: 100% !important;
-    }
-    
-    /* 搜索框区域垂直堆叠 */
-    .search-box form {
-        flex-direction: column !important;
-        gap: 10px !important;
-        width: 100% !important;
-    }
-    .search-box form select,
-    .search-box form input[type="text"] {
-        width: 100% !important;
-        flex: none !important;
-        box-sizing: border-box;
-        min-width: auto !important;
-    }
-    .search-box form button {
-        width: 100% !important;
-    }
-    
-    /* 表格横向滚动 */
-    .table-container,
-    .panel-body {
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-    }
-    .table-container table,
-    .panel-body table {
-        min-width: 800px;
-    }
-    
-    /* 操作按钮 */
-    .action-btns {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 5px;
-    }
-    .action-btns .btn {
-        padding: 4px 8px;
-        font-size: 12px;
-    }
-}
-
-/* 导出弹窗样式 */
-#exportModal .modal {
-    max-width: 450px;
-}
-</style>
-
+</dialog>
+<dialog class="ck-modal" id="ck-generate" aria-label="批量生成">
+<form method="post">
+    <?= csrfField() ?><input type="hidden" name="action" value="generate">
+    <?php ckHead('批量生成卡密'); ?>
+    <div class="ck-body">
+        <div class="ck-pair">
+            <label>生成数量<input class="form-control" type="number" name="count" min="1" max="1000" value="10" required></label>
+            <label>分组<select class="form-control" name="group_id"><?= ckOptions($groupNames,(int)$filters['group']) ?></select></label>
+        </div>
+        <?php ckTermFields(); ?>
+        <label>卡密前缀<input class="form-control" name="prefix" placeholder="可选，例如 VIP-" maxlength="32"></label>
+        <label>备注<input class="form-control" name="remark" maxlength="255" placeholder="可选"></label>
+    </div>
+    <?php ckFoot('生成卡密'); ?>
+</form>
+</dialog>
+<dialog class="ck-modal" id="ck-export" aria-label="导出卡密">
+<form method="post">
+    <?= csrfField() ?><input type="hidden" name="action" value="export">
+    <?php ckHead('导出卡密'); ?>
+    <div class="ck-body">
+        <label>导出范围<select class="form-control" name="scope">
+            <?= ckOptions(['selected'=>'本页选中','filtered'=>'当前筛选结果','stock'=>'全部未发放库存','active'=>'全部已激活卡密','all'=>'全部卡密'],'filtered') ?>
+        </select></label>
+        <label>文件格式<select class="form-control" name="format">
+            <option value="csv">CSV · 含状态及分组，不含邮箱</option>
+            <option value="txt">TXT · 仅卡密，每行一张</option>
+        </select></label>
+        <small>用于发放时请选择未发放库存，避免重复发放已领、已售或已手动发放的卡密。</small>
+    </div>
+    <?php ckFoot('确认导出'); ?>
+</form>
+</dialog>
+<?php if ($keys): ?>
+<dialog class="ck-modal" id="ck-generated" aria-label="生成结果">
+    <?php ckHead('已生成 '.count($keys).' 张卡密'); ?>
+    <div class="ck-body"><textarea readonly class="form-control" rows="10" aria-label="生成的卡密"><?= ckEsc(implode("\n",$keys)) ?></textarea></div>
+    <footer><button class="btn btn-secondary" data-ck-close>关闭</button><button class="btn btn-primary" id="ck-copy">复制全部卡密</button></footer>
+</dialog>
+<?php endif; ?>
 <?php renderFooter(); ?>

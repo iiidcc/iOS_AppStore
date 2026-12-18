@@ -33,6 +33,14 @@ function xgpMailStyle(string $input):string {
     foreach (explode(';',$input) as $pair) {
         if (trim($pair)==='') continue;
         [$key,$value]=array_map('trim',explode(':',strtolower($pair),2)+[1=>'']);
+        // Match the two site gradients only. No general CSS functions, URLs
+        // or image sources; the adjacent solid color is the email fallback.
+        if ($key==='background-image' &&
+            preg_match('/\Alinear-gradient\(135deg, *(#ff6161|#7afffb), *(#ff6161|#7afffb)\)\z/',$value,$stops)
+            && $stops[1]!==$stops[2]) {
+            $safe[]=$key.':'.$value;
+            continue;
+        }
         if (!preg_match('/\A(?:background-color|color|font-(?:family|weight|size|style)|letter-spacing|line-height|text-(?:align|decoration)|vertical-align|word-break|overflow-wrap|white-space|table-layout|display|(?:max-|min-)?(?:height|width)|border(?:-(?:radius|collapse|spacing|color|width|style))?|(?:margin|padding|border)(?:-(?:top|right|bottom|left))?)\z/',$key)
             || !preg_match('/\A[ a-zA-Z0-9_.,%#\x22\x27\p{Han}-]{1,160}\z/u',$value)
             || ($key==='display'&&!in_array($value,['inline','block','inline-block','table','table-cell'],true))) {
@@ -44,7 +52,7 @@ function xgpMailStyle(string $input):string {
 }
 
 function xgpMailLink(string $src,string $token,array $vars):string {
-    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}'],true)
+    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}','{{activate_url}}'],true)
         && isset($vars[$src])) $token=$src;
     $dynamic=$src===$token;
     $url=$dynamic?$vars[$token]:$src;
@@ -91,7 +99,7 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
             if ($key==='style') $v=xgpMailStyle($v);
             elseif ($key==='href' && $tag==='a') {
                 $link=$v=xgpMailLink($v,'{{url}}',$vars);
-                if ($link===$vars['{{url}}'] && trim($node->textContent)!=='') $home=true;
+                if (($link===$vars['{{url}}'] || $link===($vars['{{activate_url}}']??null)) && trim($node->textContent)!=='') $home=true;
             } elseif ($key==='src' && $tag==='img') $v=xgpMailLink($v,'{{logo}}',$vars);
             elseif ($key==='alt' && $tag==='img' && !str_contains(str_replace('{{site}}','',$v),'{{'))
                 $v=str_replace('{{site}}',$vars['{{site}}'],$v);
@@ -126,7 +134,9 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
     if (trim($plain)==='') throw new InvalidArgumentException('请填写邮件正文。');
     if (!$home) {
         $extra=new DOMDocument();
-        $extra->loadHTML('<html><head><meta charset="utf-8"></head><body>'.xgpMailHomeButton($notice).'</body></html>',LIBXML_NONET);
+        $button=xgpMailHomeButton($notice);
+        if (isset($vars['{{activate_url}}'])) $button=str_replace('{{url}}','{{activate_url}}',$button);
+        $extra->loadHTML('<html><head><meta charset="utf-8"></head><body>'.$button.'</body></html>',LIBXML_NONET);
         $fragment.=$walk($extra->getElementsByTagName('table')->item(0),1);
     }
     $body=trim(preg_replace('/ *\n[ \n]*/',"\n",$plain));

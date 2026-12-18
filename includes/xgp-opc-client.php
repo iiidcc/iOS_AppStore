@@ -104,15 +104,46 @@ function xgpOpcIdentifier($value): bool
     return is_string($value) && preg_match('/\A(?!\s)[^\p{Cc}\p{Zl}\p{Zp}]{1,128}(?<!\s)\z/u', $value) === 1;
 }
 
+// The API supplies a calendar period or an exact day count, not a local plan ID.
+// Keep calendar bounds and the representative live-test duration in one place.
+// Never infer entitlement length from a translated name, SKU or price.
+function xgpOpcDuration(array $offer): ?array
+{
+    $period = $offer['period'] ?? '';
+    if (!is_string($period) || !preg_match('/\A[A-Z][A-Z0-9_]{0,39}\z/', $period)) return null;
+    $calendar = match ($period) {
+        'DAY' => ['日包',1,1,1],
+        'WEEK' => ['周包',7,7,7],
+        'MONTH' => ['月包',30,28,31],
+        'QUARTER' => ['季包',90,89,92],
+        'YEAR' => ['年包',365,365,366],
+        default => null,
+    };
+    if (array_key_exists('days', $offer)) {
+        $days = $offer['days'];
+        if ((!is_int($days) && !is_string($days)) || !preg_match('/\A[1-9][0-9]{0,4}\z/', (string)$days)
+            || (int)$days > 36500) return null;
+        $days = (int)$days;
+        if ($calendar && $period !== 'DAY' && ($days < $calendar[2] || $days > $calendar[3])) return null;
+        return ['label'=>$days.' 天包', 'days'=>$days, 'min'=>$days, 'max'=>$days];
+    }
+    if (!$calendar) return null;
+    return ['label'=>$calendar[0], 'days'=>$calendar[1], 'min'=>$calendar[2], 'max'=>$calendar[3]];
+}
+
 function xgpOpcPlan(array $raw): ?array
 {
-    $labels = ['MONTH'=>'月包', 'QUARTER'=>'季包', 'YEAR'=>'年包'];
-    $period = $raw['duration_period'] ?? null;
+    $period = $raw['duration_period'] ?? 'CUSTOM';
+    $spec = ['period'=>$period];
+    if (array_key_exists('duration_days', $raw) && $raw['duration_days'] !== null) {
+        $spec['days'] = $raw['duration_days'];
+    }
+    $term = xgpOpcDuration($spec);
     $sku = $raw['sku_id'] ?? null;
     $price = $raw['price'] ?? null;
     $version = $raw['price_version'] ?? null;
     if (($raw['billing_mode'] ?? null) !== 'ONE_TIME_DURATION' || ($raw['currency'] ?? null) !== 'CNY'
-        || ($raw['entitlement_rule'] ?? null) !== 'FIXED_DURATION' || !is_string($period) || !isset($labels[$period])
+        || ($raw['entitlement_rule'] ?? null) !== 'FIXED_DURATION' || !$term
         || !xgpOpcIdentifier($sku) || !is_int($version) || $version < 0
         || !is_string($price) || !preg_match('/\A([0-9]{1,12})(?:\.([0-9]{1,2})0*)?\z/', $price, $parts)) {
         return null;
@@ -123,9 +154,12 @@ function xgpOpcPlan(array $raw): ?array
     if ($cents <= 0 || (string)$cents !== ltrim($digits, '0')) return null;
     $name = $raw['display_name'] ?? '';
     $name = is_string($name) ? trim($name) : '';
-    if ($name === '' || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $name) !== 0) $name = $labels[$period];
+    if ($name === '' || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $name) !== 0) $name = $term['label'];
     preg_match('/\A.{1,120}/us', $name, $short);
-    return ['sku'=>$sku, 'name'=>$short[0] ?? $labels[$period], 'period'=>$period, 'version'=>$version, 'cents'=>$cents];
+    // Preserve the serialized shape of existing calendar orders and their quotes.
+    $plan = ['sku'=>$sku, 'name'=>$short[0] ?? $term['label'], 'period'=>$period, 'version'=>$version, 'cents'=>$cents];
+    if (isset($spec['days'])) $plan['days'] = $term['days'];
+    return $plan;
 }
 
 function xgpOpcOffers(#[\SensitiveParameter] string $key): array
@@ -149,7 +183,7 @@ function xgpOpcOffers(#[\SensitiveParameter] string $key): array
         if (isset($plans[$plan['sku']])) throw new InvalidArgumentException('一人付返回了重复的套餐编号，请核对项目。');
         $plans[$plan['sku']] = $plan;
     }
-    if (!$plans) throw new InvalidArgumentException('一人付没有可识别的人民币月包、季包或年包。');
+    if (!$plans) throw new InvalidArgumentException('一人付未返回可识别的人民币固定时长包，请核对项目套餐。');
     return $plans;
 }
 

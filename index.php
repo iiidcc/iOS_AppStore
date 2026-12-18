@@ -51,6 +51,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['activated'])) {
         $prefill = $_SESSION['xgp_claim_prefills'][$ref] ?? null;
         unset($_SESSION['xgp_claim_prefills'][$ref]);
     }
+    if (!empty($prefill['mail']) && $prefill['expires'] > time()) {
+        require_once __DIR__.'/includes/xgp-card-email.php';
+        try {
+            if (!xgpCardEmailPrefill(Database::getInstance(),$prefill['card'])) $prefill=null;
+        } catch (Throwable $e) { $prefill=null; }
+        if (!$prefill) $error='邮箱验证或记录已变化，请重新验证邮箱后查看。';
+    }
     if ($prefill && $prefill['expires'] > time()) {
         $prefillKey = $prefill['card'];
         $deviceId = $prefill['udid'];
@@ -75,7 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['activated'])) {
             // Each tab gets its own short-lived, session-bound receipt.
             $type = (int)($cardKeyObj->get($cardKey)['card_type'] ?? 0);
             $activation = [
-                'type' => CardKey::getTypeName($type),
+                'type' => $result['data']['grant_name'] ?? CardKey::getTypeName($type),
                 'duration' => $type === 4 ? '永久有效' : (int)$result['data']['expire_days'].' 天',
                 'until' => $type === 4 ? '永久有效' : $result['data']['expire_time'],
                 'device' => $result['data']['device_id'],
@@ -150,8 +157,8 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     <link rel="stylesheet" href="assets/css/font-awesome.min.css">
     <link rel="stylesheet" href="assets/css/style.css">
     <?php if ($visualNotice !== null): ?>
-    <link rel="stylesheet" href="assets/css/announcement.css?v=2">
-    <script defer src="assets/js/announcement.js?v=2"></script>
+    <link rel="stylesheet" href="assets/css/announcement.css?v=3">
+    <script defer src="assets/js/announcement.js?v=3"></script>
     <?php endif; ?>
     <link rel="icon" href="<?= htmlspecialchars($xgpBrandIcon, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
     <style id="xgp-home-design-20261212">
@@ -1214,14 +1221,21 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
                 <?php if ($visualNotice !== null): ?>
                 <div class="el-dialog__content">
                     <div id="src-news" data-notice="<?= htmlspecialchars(json_encode($visualNotice, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8') ?>">
+                        <?php // The JS renderer handles formatting. The fallback is always escaped text.
+                        $noticeText = static function ($key) use ($visualNotice) {
+                            $text = $visualNotice[$key];
+                            if (!in_array($key, $visualNotice['formatted'] ?? [], true)) return $text;
+                            $lines = preg_replace('~<br\s*/?>|</(?:li|p|div)>~i', "\n", $text);
+                            return trim(html_entity_decode(strip_tags($lines), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                        }; ?>
                         <div><?= nl2br(htmlspecialchars(implode("\n", array_filter([
                             $visualNotice['greeting'], $visualNotice['title'],
-                            $visualNotice['activationTitle'], $visualNotice['activationText'],
-                            $visualNotice['orderTitle'], $visualNotice['orderText'],
-                            $visualNotice['extraTitle'], $visualNotice['extraText']
+                            $visualNotice['activationTitle'], $noticeText('activationText'),
+                            $visualNotice['orderTitle'], $noticeText('orderText'),
+                            $visualNotice['extraTitle'], $noticeText('extraText')
                         ], 'strlen')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')) ?></div>
                         <?php if ($visualNotice['footer'] !== ''): ?>
-                        <div class="sn-foot"><?= htmlspecialchars($visualNotice['footer'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
+                        <div class="sn-foot"><?= htmlspecialchars($noticeText('footer'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
                         <?php endif; ?>
                     </div>
                 </div>

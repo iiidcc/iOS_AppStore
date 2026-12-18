@@ -4,8 +4,10 @@ require_once __DIR__.'/xgp-smtp.php';
 require_once __DIR__.'/xgp-mail-html.php';
 require_once __DIR__.'/xgp-mail-retention.php';
 
-// This module has no payment-provider dependencies. Ownership is verified
-// independently of order receipts. All times are Unix seconds.
+require_once __DIR__.'/xgp-claim-template.php';
+require_once __DIR__.'/xgp-claim-mail.php';
+
+// Verified ownership is independent of the payment and claim ledgers.
 function xgpMailSql($db,string $sql,array $params=[]): PDOStatement {
     $s=$db->getPdo()->prepare($sql); $s->execute($params); return $s;
 }
@@ -116,7 +118,7 @@ function xgpMailSave($db,array $data): void {
            :'ON DUPLICATE KEY UPDATE enabled=VALUES(enabled),config=VALUES(config)';
     xgpMailSql($db,$sql,[(int)$c['enabled'],$cfg]);
 }
-function xgpMailRender(string $subject,string $body,array $values,bool $notice=false,string $format='text'): array {
+function xgpMailRender(string $subject,string $body,array $values,bool $notice=false,string $format='text',bool $claim=false,bool $grant=false): array {
     if(!in_array($format,['text','html'],true)) throw new InvalidArgumentException('请选择正文格式。');
     if(str_contains($body,"\x01")) throw new InvalidArgumentException('正文含无效字符。');
     $subject=trim($subject);$body=trim(str_replace(["\r\n","\r"],"\n",$body));
@@ -133,7 +135,8 @@ function xgpMailRender(string $subject,string $body,array $values,bool $notice=f
         $values[$key.'_url']=$base===''?'':$base.'/'.$page.'.php';
     }
     $fields=['site','email','url','logo','date','time','year','weekday','email_name','apps_url','buy_url','docs_url','claim_url'];
-    if (!$notice) $fields=array_merge($fields,['plan','order_no','amount','days','card','paid_at']);
+    if ($grant && !$notice) $fields=array_merge($fields,['plan','term','issued_at','activate_url','card']);
+    elseif (!$notice) $fields=array_merge($fields,$claim?['activity','type','term','device','claimed_at','activate_url','card']:['plan','order_no','amount','days','card','paid_at']);
     foreach($fields as $k)
         $vars['{{'.$k.'}}']=(string)($values[$k]??'');
     $test=str_replace(array_keys($vars),'',$subject."\n".$body);
@@ -147,12 +150,12 @@ function xgpMailRender(string $subject,string $body,array $values,bool $notice=f
     if ($format==='html') {
         ['body'=>$body,'html'=>$html]=xgpMailHtml($body,$vars,$notice);
     } else {
-        if (!str_contains($body,'{{url}}') && $vars['{{url}}']!=='')
+        if (!str_contains($body,'{{url}}') && !(($claim || $grant) && str_contains($body,'{{activate_url}}')) && $vars['{{url}}']!=='')
             $body.="\n\n".($notice?'访问站点首页':'去首页激活').'：{{url}}';
         $body=strtr($body,$vars);
     }
     if ($notice) {
-        $foot='你曾同意接收本站通知。可在购买页「我的订单」验证邮箱后取消订阅。';
+        $foot='这封站点通知发送至你在本站购买、领取或接收手动发卡时使用的已验证邮箱。';
         $body.="\n\n——\n".$foot;
         if ($html!==null) $html=str_replace('</body>', '<p style="text-align:center;margin:12px 20px;font-size:12px;line-height:20px;color:#64748b;">'.$foot.'</p></body>',$html);
     }
@@ -236,14 +239,6 @@ function xgpMailBuyer():string {
     if ($email==='') throw new InvalidArgumentException('请先验证订单邮箱。');
     return xgpMailHash($email);
 }
-function xgpMailPreference($db):bool {
-    return xgpMailVerified()!==''&&(bool)xgpMailSql($db,'SELECT subscribed FROM '.xgpMailTable($db,'buyers').' WHERE buyer=?',[xgpMailBuyer()])->fetchColumn();
-}
-function xgpMailSubscribe($db,bool $yes):void {
-    $h=xgpMailBuyer();
-    xgpMailSql($db,'UPDATE '.xgpMailTable($db,'buyers').' SET subscribed=?,changed_at=? WHERE buyer=?',[(int)$yes,time(),$h]);
-    if (!$yes) xgpMailSql($db,"UPDATE ".xgpMailTable($db,'jobs')." SET status='skipped',error='已退订' WHERE kind='notice' AND buyer=? AND status IN ('queued','failed')",[$h]);
-}
 function xgpMailBind($db,string $no,string $token,array $buyer):void {
     if (!$db->getPdo()->inTransaction()) throw new LogicException('邮箱必须在下单事务内绑定。');
     if (empty($buyer['email'])||$buyer['email']!==xgpMailVerified()) throw new InvalidArgumentException('请先验证邮箱。');
@@ -254,7 +249,6 @@ function xgpMailBind($db,string $no,string $token,array $buyer):void {
         throw new InvalidArgumentException('请重新验证邮箱。');
     xgpMailSql($db,'INSERT INTO '.xgpMailTable($db,'orders').' (order_no,buyer,proof,created_at) VALUES (?,?,?,?)',
         [$no,$h,xgpMailSeal('proof:'.$no.':'.$h,$token),time()]);
-    if (!empty($buyer['subscribe'])) xgpMailSubscribe($db,true);
 }
 function xgpMailRecent($db):array {
     $recent=[];
@@ -270,30 +264,61 @@ function xgpMailRecent($db):array {
 
 
 // Delivery queue. Jobs store a reference, never a second copy of the card.
-function xgpMailAudience($db,bool $subscribers=true):string {
+function xgpMailAudience($db):string {
     $buyers=xgpMailTable($db,'buyers'); $owners=xgpMailTable($db,'orders');
     $orders=$db->getTable('xgp_pay_orders');
-    return "SELECT b.buyer FROM $buyers b WHERE ".($subscribers?'b.subscribed=1 AND ':'').
-        "EXISTS (SELECT 1 FROM $owners x JOIN $orders o ON o.order_no=x.order_no
-         WHERE x.buyer=b.buyer AND o.sandbox=0 AND o.plan_id>0 AND o.paid_at IS NOT NULL AND o.card_id IS NOT NULL)";
+    $paid='o.paid_at IS NOT NULL';
+    // OPCPay can confirm payment before granting the entitlement. Do not
+    // create provider tables on sites that have never used this channel.
+    $opc=$db->getTable('xgp_opc_orders');
+    try {
+        $db->getPdo()->query("SELECT phase,trade_ref FROM $opc WHERE 1=0");
+        $paid.=" OR EXISTS (SELECT 1 FROM $opc p WHERE p.order_no=o.order_no
+                   AND p.channel=o.channel AND p.phase='PAID' AND p.trade_ref IS NOT NULL AND p.trade_ref<>'')";
+    } catch (PDOException $e) {
+        if ($e->getCode()!=='42S02' && !(xgpMailSqlite($db) && str_contains($e->getMessage(),'no such table'))) throw $e;
+    }
+    // One normalized mailbox, even if several purchases and claims overlap.
+    // Keep the OR inside the verified-address guard and the final buyer filter.
+    $eligible=[];
+    if (xgpCardMetaTableExists($db,'xgp_pay_orders')) {
+        $eligible[]="EXISTS (SELECT 1 FROM $owners x JOIN $orders o ON o.order_no=x.order_no
+            WHERE x.buyer=b.buyer AND o.sandbox=0 AND o.plan_id>0 AND ($paid))";
+    }
+    if ($claims=xgpClaimMailSource($db)) {
+        $eligible[]="EXISTS (SELECT 1 FROM $claims WHERE q.buyer=b.buyer AND q.claimed_at IS NOT NULL)";
+    }
+    return "SELECT b.buyer FROM $buyers b WHERE b.verified_at>0 AND (".(implode(' OR ',$eligible)?:'1=0').")";
 }
-function xgpMailSubscriberCount($db):int {
+function xgpMailAudienceCount($db):int {
     return (int)xgpMailSql($db,'SELECT COUNT(*) FROM ('.xgpMailAudience($db).') AS eligible')->fetchColumn();
+}
+// Bind approval to the exact set of buyer IDs, not just the number shown.
+// Only enqueue needs the IDs. Previews retain a count and digest, not addresses.
+function xgpMailAudienceSnapshot($db,?array &$targets=null):array {
+    $rows=xgpMailSql($db,xgpMailAudience($db).' ORDER BY b.buyer');
+    $hash=hash_init('sha256');
+    $count=0;
+    while (($buyer=$rows->fetchColumn())!==false) {
+        hash_update($hash,$buyer."\n");
+        if ($targets!==null) $targets[]=$buyer;
+        ++$count;
+    }
+    return ['count'=>$count,'fingerprint'=>hash_final($hash)];
 }
 function xgpMailStats($db,bool $withAudience=true):array {
     $jobs=xgpMailTable($db,'jobs');
     xgpMailSql($db,"UPDATE $jobs SET status='uncertain',error='未确认投递结果，请先核对发件记录。' WHERE status='sending' AND touched<?",[time()-600]);
     $s=array_fill_keys(['queued','sent','failed','sending','uncertain','skipped'],0);
     foreach (xgpMailSql($db,"SELECT status,COUNT(*) AS n FROM $jobs GROUP BY status") as $r) $s[$r['status']]=(int)$r['n'];
-    if ($withAudience) foreach (['buyers'=>false,'subscribers'=>true] as $k=>$sub)
-        $s[$k]=(int)xgpMailSql($db,'SELECT COUNT(*) FROM ('.xgpMailAudience($db,$sub).') AS eligible')->fetchColumn();
+    if ($withAudience) $s['buyers']=xgpMailAudienceCount($db);
     return $s;
 }
 // A non-printing prefix (rejected by the input validator) keeps immutable
 // campaign snapshots typed without migrating existing plain-text campaigns.
 const XGP_MAIL_HTML_PREFIX="\x01HTML\n";
-function xgpMailCampaign($db,string $subject,string $body,string $id,int $expected,string $format='text'):int {
-    if (!preg_match('/\A[0-9a-f]{32}\z/',$id)||$expected<1) throw new InvalidArgumentException('没有符合条件的购买用户。');
+function xgpMailCampaign($db,string $subject,string $body,string $id,int $expected,string $format,string $fingerprint):int {
+    if (!preg_match('/\A[0-9a-f]{32}\z/',$id)||$expected<1) throw new InvalidArgumentException('没有符合条件的已验证收卡邮箱。');
     if(!xgpMailReady($db)) throw new InvalidArgumentException('请先配置发件邮箱。');
     xgpMailPreview($subject,$body,true,$format,$db);
     if ($format==='html') $body=XGP_MAIL_HTML_PREFIX.$body;
@@ -303,8 +328,10 @@ function xgpMailCampaign($db,string $subject,string $body,string $id,int $expect
         $now=time();
         if(xgpMailSql($db,"SELECT 1 FROM $campaigns WHERE campaign=?",[$id])->fetchColumn())
             throw new InvalidArgumentException('本次群发已经创建，不能重复提交。');
-        $targets=xgpMailSql($db,xgpMailAudience($db))->fetchAll(PDO::FETCH_COLUMN);
-        if ($expected!==count($targets)) throw new InvalidArgumentException('购买用户或订阅人数有变化，请重新预览。');
+        $targets=[];
+        $current=xgpMailAudienceSnapshot($db,$targets);
+        if ($expected!==$current['count'] || !hash_equals($current['fingerprint'],$fingerprint))
+            throw new InvalidArgumentException('收件邮箱有变化，请重新预览。');
         xgpMailSql($db,"INSERT INTO $campaigns (campaign,subject,body,created_at) VALUES (?,?,?,?)",[$id,$subject,$body,$now]);
         $stmt=$p->prepare("INSERT INTO $jobs(job,kind,ref,buyer,status,created_at,touched) VALUES (?,'notice',?,?,'queued',?,?)");
         foreach ($targets as $h) $stmt->execute([hash('sha256','notice:'.$id.':'.$h),$id,$h,$now,$now]);
@@ -346,8 +373,13 @@ function xgpMailResend($db,string $number):void {
             throw new InvalidArgumentException('该订单暂无可重发的卡密。');
         }
         $insert=xgpMailSqlite($db)?'INSERT OR IGNORE':'INSERT IGNORE';
+        // Recheck ownership in the write itself, in case the order was purged
+        // since the mail preparation step. A purged order cannot recreate a job.
+        $owners=xgpMailTable($db,'orders');
+        $lock=xgpMailSqlite($db)?'':' FOR UPDATE';
         if (xgpMailSql($db,"$insert INTO $t(job,kind,ref,buyer,status,created_at,touched)
-                VALUES (?,'card',?,?,'queued',?,?)",[$job,$number,$h,$now,$now])->rowCount()) {
+                SELECT ?,'card',order_no,buyer,'queued',?,? FROM $owners
+                WHERE order_no=? AND buyer=?$lock",[$job,$now,$now,$number,$h])->rowCount()) {
             xgpMailSchedule($db,$job);
             return;
         }
@@ -360,6 +392,7 @@ function xgpMailResend($db,string $number):void {
 }
 function xgpMailPrepareJob($db,array $job,string $to,array $cfg): ?array {
     $h=$job['buyer'];$ref=$job['ref'];$values=xgpMailBrand($db)+['email'=>$to];
+    if (in_array($job['kind'],['claim','grant'],true)) return xgpClaimMailMessage($db,$h,$ref,$to,$values,$job['kind']);
     if ($job['kind']==='notice') {
         if (!xgpMailSql($db,xgpMailAudience($db).' AND b.buyer=?',[$h])->fetchColumn()) return null;
         $camp=xgpMailSql($db,'SELECT subject,body FROM '.xgpMailTable($db,'campaigns').' WHERE campaign=?',[$ref])->fetch(PDO::FETCH_ASSOC);
@@ -384,14 +417,20 @@ function xgpMailDrain($db,int $limit=2,?string $only=null):int {
     $rows=xgpMailSql($db,$sql,$only!==null?[$only]:[])->fetchAll(PDO::FETCH_ASSOC);
     foreach($rows as $row) {
         $job=$row['job'];$now=time();
-        if(!xgpMailSql($db,"UPDATE $t SET status='sending',tries=tries+1,touched=? WHERE job=? AND status='queued'",
-                    [$now,$job])->rowCount()) continue;
+        if(!xgpMailSql($db,"UPDATE $t SET status='sending',tries=tries+1,touched=? WHERE job=? AND status='queued' AND buyer=? AND kind=? AND ref=?",
+                    [$now,$job,$row['buyer'],$row['kind'],$row['ref']])->rowCount()) continue;
         $count++;$state='failed';$error='发件配置或邮件数据不可用，请检查邮箱设置。';
         try {
             $cfg=xgpMailSettings($db); $to=xgpMailAddress($db,$row['buyer']);
             $msg=xgpMailPrepareJob($db,$row,$to,$cfg);
             if (!$msg) {
-                $state='skipped';$error=$row['kind']==='notice'?'已退订或不再符合条件。':'无法核对原订单及卡密。';
+                $state='skipped';
+                $error=match($row['kind']) {
+                    'notice'=>'通知或收件资格已失效。',
+                    'claim'=>'领取记录、邮箱或卡密已不可用。',
+                    'grant'=>'手动发卡记录、邮箱或卡密已不可用。',
+                    default=>'无法核对原订单及卡密。',
+                };
             } else {
                 try {
                     xgpSmtpSend($cfg,$to,$msg['subject'],$msg['body'],$msg['html']);

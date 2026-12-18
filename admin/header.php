@@ -49,10 +49,10 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     <link rel="stylesheet" href="assets/css/header.css">
     <link rel="stylesheet" href="assets/css/forms.css">
     <link rel="stylesheet" href="assets/css/apps.css">
-    <link rel="stylesheet" href="assets/css/card_keys.css">
+    <?php if ($activeMenu === 'card_keys'): ?><link rel="stylesheet" href="assets/css/card_keys.css?v=4"><?php endif; ?>
     <link rel="stylesheet" href="assets/css/devices.css">
     <link rel="stylesheet" href="assets/css/blacklist.css">
-    <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=4"><?php endif; ?>
+    <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=5"><?php endif; ?>
     <?php if ($paymentChannel === 'opcpay'): ?><link rel="stylesheet" href="assets/css/opcpay.css?v=1"><?php endif; ?>
     <?php if ($paymentChannel): ?>
     <style>
@@ -156,7 +156,7 @@ function renderFooter() {
     </div>
     <script src="assets/js/admin.js"></script>
     <script src="assets/js/apps.js"></script>
-    <script src="assets/js/card_keys.js"></script>
+    <script src="assets/js/card_keys.js?v=5"></script>
     <script src="assets/js/devices.js"></script>
     <script src="assets/js/blacklist.js"></script>
     <!-- 页脚 -->

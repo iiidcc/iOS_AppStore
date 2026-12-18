@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/xgp-payment-dedupe.php';
 
 // Server-owned identity and purchase numbers. No mailbox address is sent to the provider.
 final class XgpOpcActiveDuration extends InvalidArgumentException {}
@@ -41,6 +42,10 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
     }
     $t=$db->getTable('xgp_opc_orders');
     $req=hash('sha256',$uid.':'.$attempt);
+    $usedRequest=xgpPaymentDedupeDigest('request',0,$req);
+    if (xgpPaymentDedupeExists($db) && xgpPaymentDedupeHas($db,[$usedRequest])) {
+        throw new InvalidArgumentException('此次购买请求已处理，请勿重复提交。');
+    }
     $existing=xgpPaySql($db,"SELECT order_no FROM $t WHERE request_hash=?",[$req])->fetchColumn();
     if ($existing) {
         $prior=xgpPayOrder($db,$existing,$liveTest?$token:null);
@@ -96,6 +101,10 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
             }
             throw new InvalidArgumentException($liveTest?'该实测请求已提交，请查看原订单。':'此邮箱还有一人付订单待确认，请先在「我的订单」查看原订单。');
         }
+        // A previous attempt can have been purged during the provider lookup.
+        if (xgpPaymentDedupeExists($db) && xgpPaymentDedupeHas($db,[$usedRequest])) {
+            throw new InvalidArgumentException('此次购买请求已处理，请勿重复提交。');
+        }
         if ($liveTest) {
             // This is never an enabled local plan, even if its slot number
             // coincides with a local plan id. T + plan_id=0 are both mandatory.
@@ -110,7 +119,7 @@ function xgpOpcStart($db,int $planId,string $token,string $quote,array $buyer,st
         xgpPaySql($db,"INSERT INTO $terms(order_no,route,recipient,ttl,base_cents,interval_s,marker,evidence)
             VALUES (?,'opcpay',?,900,?,15,'','正在确认一人付入口。')",[$number,$channel,$sku['cents']]);
         $order=xgpPayOrder($db,$number);
-        if (!$order||$order['live_test']!==$liveTest||!$order['days']||$order['cents']!==$sku['cents'])
+        if (!$order||$order['live_test']!==$liveTest||!xgpOpcMatches($order,$sku))
             throw new InvalidArgumentException('一人付套餐不匹配。');
         xgpPaySql($db,"INSERT INTO $t (order_no,uid,channel,request_hash,sku,baseline,phase,deadline,next_at,lease,lease_until,links)
             VALUES (?,?,?,?,?,?,'UNKNOWN',?,?,?,?,'')",[$number,$uid,$channel,$req,json_encode($sku,JSON_THROW_ON_ERROR),$baseline,$now+900,$now+15,$lease,$now+55]);
@@ -173,11 +182,15 @@ function xgpOpcUpdate($db,array $r,string $phase,string $note,array $changes=[],
     if ($phase!=='WAITING') $set['links']='';
     $pdo->beginTransaction();
     try {
-        if ($trade!==null) xgpPayEnsureWatch($db,'receipts');
+        if ($trade!==null || isset($changes['trade_ref'])) xgpPayEnsureWatch($db,'receipts');
         $sql=implode('=?,',array_keys($set)).'=?';
         $won=xgpPaySql($db,"UPDATE $t SET $sql WHERE order_no=? AND lease=? AND lease<>'' AND phase IN ('UNKNOWN','WAITING','PAID')",
             [...array_values($set),$number,$r['lease']]);
         if (!$won->rowCount()) { $pdo->rollBack(); return; }
+        if (isset($changes['trade_ref']) && xgpPaymentDedupeExists($db)
+            && xgpPaymentDedupeHas($db,[xgpPaymentDedupeDigest('trade',0,$changes['trade_ref'])])) {
+            throw new DomainException('付款凭据需人工核对。');
+        }
         $order=xgpPayOrder($db,$number);
         if (!$order||$order['route']!=='opcpay'||$order['channel']!==$r['channel']||
             $order['paid_at']||$order['review_ref']!=='') throw new RuntimeException('订单状态已更新。');

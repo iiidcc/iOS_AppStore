@@ -19,7 +19,7 @@ function xgpMailLayout(bool $notice = false,bool $wrapNotice = false): string
 {
     $content = $notice ? <<<'HTML'
           <h1 style="margin:0 0 16px;color:#162451;font-size:23px;line-height:32px;">站点公告</h1>
-          <p style="margin:0 0 12px;">你好，感谢你订阅 {{site}} 的通知。</p>
+          <p style="margin:0 0 12px;">你好，感谢你使用 {{site}}。</p>
           <p style="margin:0 0 22px;">这次想和你分享一条使用建议：购买后请保留下单邮箱和订单号，方便需要时查询订单。</p>
           <div style="background-color:#f0f4ff;border-left:4px solid #4654ce;padding:15px 18px;border-radius:6px;">
             <h2 style="margin:0 0 6px;font-size:16px;line-height:24px;color:#243575;">保护你的卡密</h2>
@@ -99,7 +99,7 @@ __CONTENT__
 HTML;
     $button=xgpMailHomeButton($notice);
     return strtr($layout, [
-        '__KIND__' => $notice ? '订阅通知' : '购买通知',
+        '__KIND__' => $notice ? '站点通知' : '购买通知',
         '__CONTENT__' => $notice ? $content."\n".$button : str_replace('__CARD_BUTTON__',$button,$content),
     ]);
 }

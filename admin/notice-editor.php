@@ -37,21 +37,46 @@ $showIssue = static function ($path) use ($noticeErrors, $esc) {
         echo '<small class="xn-error" role="alert">' . $esc($noticeErrors[$path]) . '</small>';
     }
 };
+$renderTools = static function ($key) use ($textFields) { ?>
+    <span class="xn-tools" role="group" aria-label="<?= $textFields[$key][0] ?>格式" data-for="xn-<?= $key ?>">
+        <button type="button" data-tag="bold">加粗</button>
+        <button type="button" data-tag="color" aria-expanded="false" aria-controls="xn-palette-<?= $key ?>">颜色</button>
+        <button type="button" data-tag="link">链接</button>
+    </span>
+<?php };
 $renderField = static function ($key) use ($textFields, $limits, $visual, $esc, $showIssue) {
     [, $placeholder, $rows] = $textFields[$key];
     ?>
     <?php if ($rows === 1): ?>
-    <input id="xn-<?= $key ?>" data-copy="<?= $key ?>" class="xn-field" type="text" name="visual[<?= $key ?>]"
+    <input id="xn-<?= $key ?>" data-xn-key="<?= $key ?>" class="xn-field" type="text" name="visual[<?= $key ?>]"
            value="<?= $esc($visual[$key]) ?>" placeholder="<?= $esc($placeholder) ?>" maxlength="<?= $limits[$key] ?>">
     <?php else: ?>
-    <textarea id="xn-<?= $key ?>" data-copy="<?= $key ?>" class="xn-field" name="visual[<?= $key ?>]" maxlength="<?= $limits[$key] ?>"
+    <div class="xn-palette" id="xn-palette-<?= $key ?>" role="group" aria-label="<?= $textFields[$key][0] ?>颜色" hidden>
+        <div class="xn-swatches" aria-label="常用颜色">
+            <?php foreach (['深灰'=>'#243647', '红色'=>'#d14343', '橙色'=>'#c4600e', '绿色'=>'#198754',
+                           '青色'=>'#087773', '蓝色'=>'#2365cf', '紫色'=>'#8048c5', '玫红'=>'#c13578'] as $label=>$hex): ?>
+            <button type="button" data-swatch="<?= $hex ?>" style="--xn-swatch:<?= $hex ?>"
+                    aria-label="<?= $label ?>" title="<?= $label ?> <?= $hex ?>"></button>
+            <?php endforeach; ?>
+        </div>
+        <div class="xn-custom">
+            <label class="xn-picker">自定义<input type="color" value="#d14343" aria-label="自定义颜色"></label>
+            <input class="xn-hex" type="text" aria-label="十六进制色值" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#D14343">
+            <button type="button" class="xn-cancel">取消</button>
+            <button type="button" class="xn-apply">应用</button>
+        </div>
+        <small class="xn-color-note" role="status"></small>
+    </div>
+    <textarea id="xn-<?= $key ?>" data-xn-key="<?= $key ?>" class="xn-field" name="visual[<?= $key ?>]" maxlength="<?= $limits[$key] ?>"
+              data-formatted="<?= in_array($key, $visual['formatted'] ?? [], true) ? '1' : '0' ?>" spellcheck="false" autocapitalize="none"
               rows="<?= $rows ?>" placeholder="<?= $esc($placeholder) ?>"><?= $esc($visual[$key]) ?></textarea>
+    <small class="xn-tool-error" role="status" hidden></small>
     <?php endif; ?>
     <?php $showIssue($key);
 };
 ?>
 <link rel="stylesheet" href="../assets/css/font-awesome.min.css">
-<link rel="stylesheet" href="../assets/css/announcement.css?v=2">
+<link rel="stylesheet" href="../assets/css/announcement.css?v=3">
 <form id="xn-editor" class="xn" method="post" action="site_settings.php?tab=announcement"
       data-title="<?= $esc($noticeSite) ?>" autocomplete="off">
     <?= csrfField() ?>
@@ -117,7 +142,15 @@ $renderField = static function ($key) use ($textFields, $limits, $visual, $esc, 
                 <p class="xn-note">微信点击复制；QQ 群可填群号、官方邀请链接，或两者都填。TG 支持 @用户名 或 t.me 链接。</p>
             </div>
             <div id="xn-text" class="xn-pad">
-                <p class="xn-hint">公告标题留空时使用前台名称。每段可单独开关，关闭后标题和正文都会保留。</p>
+                <p class="xn-hint">公告标题留空时使用前台名称。关闭某段后仍保留原文。</p>
+                <details class="xn-guide">
+                    <summary>正文和底部提示支持基础 HTML · 查看示例</summary>
+                    <p>可直接粘贴代码，或选中文字后插入格式。点「颜色」选常用色，或自定义取色后点「应用」。普通文字按回车换行，标题和欢迎语只显示纯文字。</p>
+                    <code>&lt;strong&gt;首次激活&lt;/strong&gt;</code>
+                    <code>&lt;span style="color:#d14343"&gt;重要提醒&lt;/span&gt;</code>
+                    <code>&lt;a href="/"&gt;访问首页&lt;/a&gt;</code>
+                    <p>链接可用 HTTPS 地址或以 / 开头的站内路径。也支持段落、列表、斜体、下划线、背景色和换行。预览不跳转，不加载图片或执行脚本。</p>
+                </details>
                 <div class="xn-fields">
                     <?php foreach (['greeting', 'title'] as $key): ?>
                     <label class="xn-<?= $key ?>"><?= $textFields[$key][0] ?>
@@ -134,11 +167,15 @@ $renderField = static function ($key) use ($textFields, $limits, $visual, $esc, 
                                aria-label="显示<?= $name ?>" aria-controls="xn-<?= $part ?>-fields"
                                name="visual[<?= $part ?>Enabled]" value="1" <?= $visual[$part.'Enabled'] ? 'checked' : '' ?>>
                         <span class="xn-off" hidden></span>
+                        <?php if ($body === null) $renderTools($first); ?>
                     </div>
                     <div id="xn-<?= $part ?>-fields" class="xn-part-fields">
                         <?php $renderField($first); ?>
                         <?php if ($body !== null): ?>
-                        <label for="xn-<?= $body ?>"><?= $textFields[$body][0] ?></label>
+                        <div class="xn-body-head">
+                            <label for="xn-<?= $body ?>"><?= $textFields[$body][0] ?></label>
+                            <?php $renderTools($body); ?>
+                        </div>
                         <?php $renderField($body); ?>
                         <?php endif; ?>
                     </div>
@@ -183,5 +220,5 @@ $renderField = static function ($key) use ($textFields, $limits, $visual, $esc, 
         <button type="submit" class="xn-save">保存公告</button>
     </div>
 </form>
-<script src="../assets/js/announcement.js?v=2"></script>
-<script src="assets/js/notice-editor.js?v=2"></script>
+<script src="../assets/js/announcement.js?v=3"></script>
+<script src="assets/js/notice-editor.js?v=4"></script>

@@ -12,11 +12,146 @@
   const devices = all(".xn-devices button");
   const mobile = find("#xn-mobile");
   const narrow = window.matchMedia("(max-width: 1050px)");
-  const copyFields = all("[data-copy]");
+  // Keep field markers separate from the global clipboard action selector.
+  const textFields = all("[data-xn-key]");
   const parts = all("[data-part]");
   const snapshot = () => JSON.stringify(Array.from(new FormData(form)));
   const original = find(".xn-error") ? null : snapshot();
   let htmlTimer, lastHtml, dirty = original === null;
+
+  // Keep the selection across focus changes (especially the native colour dialog).
+  let palette = null;
+  function selection(field) {
+    return {field, start: field.selectionStart, end: field.selectionEnd, value: field.value};
+  }
+  function edit(range, open, content, close, attribute) {
+    const {field, start, end, value} = range;
+    if (field.value !== value) return;
+    const insert = open + content + close;
+    const offset = start + (attribute ? open.indexOf(attribute) : open.length);
+    field.focus();
+    if (value.length - (end - start) + insert.length > field.maxLength) {
+      const error = field.nextElementSibling;
+      error.textContent = "插入格式后将超出 " + field.maxLength + " 字，请先精简内容。";
+      error.hidden = false;
+      return;
+    }
+    field.setRangeText(insert, start, end, "end");
+    field.setSelectionRange(offset, offset + (attribute || content).length);
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+  }
+  function closePalette(restore = false) {
+    if (!palette) return;
+    const {panel, button, originalRange: {field, start, end, value}} = palette;
+    palette = null;
+    panel.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    update(null);
+    if (restore && field.value === value) {
+      field.focus();
+      field.setSelectionRange(start, end);
+    }
+  }
+  function colorRange(originalRange) {
+    const range = {...originalRange};
+    const {start, end, value} = range;
+    const text = value.slice(start, end);
+    // Recolour a complete run produced by this toolbar rather than nesting spans.
+    const existing = value.slice(0, start).match(/<span style="color:(#[0-9a-f]{6})">$/i);
+    const wrapped = text.match(/^<span style="color:(#[0-9a-f]{6})">([^<>]*)<\/span>$/i);
+    if (wrapped) return {range, content: wrapped[2], initial: wrapped[1]};
+    if (existing && value.startsWith("</span>", end) && !text.includes("</span>")) {
+      range.start -= existing[0].length;
+      range.end += "</span>".length;
+      return {range, content: text, initial: existing[1]};
+    }
+    return {range, content: text};
+  }
+  function chooseColor(raw, commit = false, preview = true) {
+    if (!palette) return;
+    const {panel, range, content} = palette;
+    const {field, value, start, end} = range;
+    const hex = panel.querySelector(".xn-hex");
+    const note = panel.querySelector(".xn-color-note");
+    let color = raw.trim().replace(/^#/, "").toLowerCase();
+    if (color.length === 3) color = color.replace(/./g, c => c + c);
+    const valid = /^[0-9a-f]{6}$/.test(color);
+    color = "#" + color;
+    const open = '<span style="color:' + color + '">';
+    const next = value.slice(0, start) + open + content + "</span>" + value.slice(end);
+    const fits = next.length <= field.maxLength;
+    hex.setAttribute("aria-invalid", String(!valid));
+    panel.querySelector(".xn-apply").disabled = !valid || !fits;
+    note.classList.toggle("is-error", !valid || !fits);
+    note.textContent = !valid ? "请填写 3 位或 6 位十六进制颜色，如 #1677FF。" :
+      !fits ? "加上颜色后会超出 " + field.maxLength + " 字，请先精简内容。" :
+      content ? "点选常用色直接应用；自定义颜色后请点「应用」。" : "未选中文字，应用后可在光标处输入彩色文字。";
+    if (valid) panel.querySelector('[type="color"]').value = color;
+    panel.querySelectorAll("[data-swatch]").forEach(btn =>
+      btn.setAttribute("aria-pressed", String(valid && btn.dataset.swatch === color)));
+    if (commit && valid && fits) {
+      closePalette();
+      edit(range, open, content, "</span>");
+      return;
+    }
+    palette.preview = preview && valid && fits && content ? next : value;
+    update(field);
+  }
+  for (const tools of all(".xn-tools")) {
+    const field = document.getElementById(tools.dataset.for);
+    const button = tools.querySelector('[data-tag="color"]');
+    const panel = document.getElementById(button.getAttribute("aria-controls"));
+    const picker = panel.querySelector('[type="color"]');
+    const hex = panel.querySelector(".xn-hex");
+    let pressed;
+    tools.addEventListener("pointerdown", () => { pressed = selection(field); });
+    tools.addEventListener("click", e => {
+      const btn = e.target.closest("[data-tag]");
+      if (!btn) return;
+      const range = e.detail && pressed && pressed.value === field.value ? pressed : selection(field);
+      pressed = null;
+      if (btn === button && !panel.hidden) return closePalette(true);
+      closePalette();
+      field.nextElementSibling.hidden = true;
+      const text = range.value.slice(range.start, range.end);
+      if (btn.dataset.tag === "bold") return edit(range, "<strong>", text || "强调内容", "</strong>");
+      if (btn.dataset.tag === "link") return edit(range, '<a href="/">', text || "访问首页", "</a>", "/");
+      palette = {panel, button, originalRange: range, ...colorRange(range)};
+      panel.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      hex.value = (palette.initial || picker.value).toUpperCase();
+      chooseColor(hex.value, false, false);
+    });
+    panel.addEventListener("click", e => {
+      if (e.target.matches("[data-swatch]")) chooseColor(e.target.dataset.swatch, true);
+      if (e.target.matches(".xn-apply")) chooseColor(hex.value, true);
+      if (e.target.matches(".xn-cancel")) closePalette(true);
+    });
+    function pick() {
+      if (!palette || palette.panel !== panel) return;
+      hex.value = picker.value.toUpperCase();
+      chooseColor(picker.value);
+    }
+    picker.addEventListener("input", pick);
+    picker.addEventListener("change", pick);
+    hex.addEventListener("input", () => chooseColor(hex.value));
+    hex.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        chooseColor(hex.value, true);
+      }
+    });
+  }
+  document.addEventListener("keydown", e => {
+    if (palette && e.key === "Escape") {
+      e.preventDefault();
+      closePalette(true);
+    }
+  });
+  document.addEventListener("click", e => {
+    if (palette && !palette.panel.contains(e.target) && e.target !== palette.button &&
+        !e.target.closest("#xn-preview,#xn-mobile")) closePalette();
+  });
 
   // Parse in an inert document. Never inject the administrator's HTML into
   // this document. The sandbox has neither script nor same-origin permission.
@@ -97,17 +232,26 @@
       return;
     }
 
-    const draft = {contacts: {}};
-    for (const field of copyFields) draft[field.dataset.copy] = field.value.trim();
+    const draft = {contacts: {}, formatted: []};
+    for (const field of textFields) {
+      const key = field.dataset.xnKey;
+      draft[key] = (palette && palette.range.field === field ? palette.preview : field.value).trim();
+      // Match xgpNoticeEdited: a legacy literal stays literal until edited.
+      if (field.hasAttribute("data-formatted") && draft[key].includes("<") &&
+          (field.dataset.formatted === "1" || draft[key] !== field.defaultValue.trim())) {
+        draft.formatted.push(key);
+      }
+    }
     for (const part of parts) {
       const enabled = part.querySelector(".xn-switch").checked;
       draft[part.dataset.part + "Enabled"] = enabled;
       // Hide the editor, not its form controls: disabled sections are still saved.
       part.querySelector(".xn-part-fields").hidden = !enabled;
+      part.querySelector(".xn-tools").hidden = !enabled;
       const hint = part.querySelector(".xn-off");
       hint.hidden = enabled;
       if (!enabled) {
-        const filled = Array.from(part.querySelectorAll("[data-copy]")).some(field => field.value.trim());
+        const filled = Array.from(part.querySelectorAll("[data-xn-key]")).some(field => field.value.trim());
         hint.textContent = filled ? "已关闭，内容已保留" : "未开启";
       }
     }
@@ -149,6 +293,9 @@
   }
 
   form.addEventListener("input", e => {
+    if (e.target.closest(".xn-palette")) return;
+    closePalette();
+    if (e.target.matches("textarea[data-formatted]")) e.target.nextElementSibling.hidden = true;
     dirty = snapshot() !== original;
     update(e.target);
   });

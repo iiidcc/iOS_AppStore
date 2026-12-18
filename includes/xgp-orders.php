@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/class.cardkey.php';
 require_once __DIR__.'/xgp-pay-monitor.php';
 require_once __DIR__.'/xgp-mail.php';
 
@@ -461,7 +462,7 @@ function xgpPayProjectOrder(array $row, int $now): array
     $opcTest = $liveTest && ($row['route'] ?? '') === 'opcpay';
     if ($liveTest !== ((int)$row['plan_id']===0) || ($liveTest &&
         ((int)$row['cents']<1 || (int)$row['cents']>($opcTest ? 99999999 : XGP_LIVE_MAX_FEN)
-        || ($opcTest ? !in_array((int)$row['days'],[30,90,365],true) : (int)$row['days']!==0)
+        || ($opcTest ? ((int)$row['days']<1 || (int)$row['days']>36500) : (int)$row['days']!==0)
         || $row['sandbox'] || isset($row['card_id']) || isset($row['card_hash'])))) {
         throw new RuntimeException('实付测试标记与订单不符。');
     }
@@ -581,6 +582,13 @@ function xgpPayIssueInTransaction($db, string $number, string $tradeNo, int $cen
     $orders = $db->getTable('xgp_pay_orders');
     $cards = $db->getTable('card_keys');
     if (!$pdo->inTransaction()) throw new LogicException('发卡须在支付事务内执行。');
+    // Includes balance samples (B...) that never enter the ledger-ID matcher.
+    if (xgpPaymentDedupeExists($db)) {
+        $sandbox=(int)xgpPaySql($db,"SELECT sandbox FROM $orders WHERE order_no=?",[$number])->fetchColumn();
+        if (xgpPaymentDedupeHas($db,[xgpPaymentDedupeDigest('trade',$sandbox,hash('sha256',$tradeNo))])) {
+            throw new RuntimeException('该交易已关联其他订单。');
+        }
+    }
     $now = time();
     $terms = $db->getTable('xgp_pay_terms');
     $guard = $ref===null
@@ -598,7 +606,7 @@ function xgpPayIssueInTransaction($db, string $number, string $tradeNo, int $cen
     }
     if ($claimed->rowCount() === 1 && !$order['sandbox'] && !$order['live_test']) {
         $days = $order['days'];
-        $type = match ($days) { 0 => 4, 365 => 3, 90 => 2, 30 => 1, default => 5 };
+        $type = CardKey::typeForPlanDays((int)$days);
         $card = 'IOS' . strtoupper(bin2hex(random_bytes(14)));
         xgpPaySql($db, "INSERT INTO $cards (card_key,card_type,status,expire_days,create_time,remark)
             VALUES (?,?,0,?,?,?)", [$card,$type,$days ?: 36500,date('Y-m-d H:i:s',$now),($order['route']==='opcpay'?'一人付订单 ':'支付宝订单 ') . $number]);

@@ -11,7 +11,7 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
     $site = preg_match('/\A.{1,60}/us', $site, $matched) ? trim($matched[0]) : '软件源';
     $subject = $site . ' · 邮箱验证码';
     $body = "本次验证码：" . $pin . "\n\n请在 5 分钟内返回刚才的页面输入验证码。"
-        . "\n此验证码仅用于在「" . $site . "」购买卡密或查询订单时验证邮箱。"
+        . "\n此验证码仅用于在「" . $site . "」购买卡密、领取卡密或查询订单时验证邮箱。"
         . "\n\n请勿向他人透露验证码。如果不是你本人操作，请忽略此邮件。";
 
     $title = xgpMailEscape($site);
@@ -46,7 +46,7 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
         </table>
       </td></tr>
       <tr><td align="left" style="padding:26px 22px 24px;">
-        <h1 style="margin:0 0 10px;color:#182850;font-size:22px;line-height:32px;">确认你的订单邮箱</h1>
+        <h1 style="margin:0 0 10px;color:#182850;font-size:22px;line-height:32px;">确认你的邮箱</h1>
         <p style="margin:0 0 20px;color:#465673;font-size:15px;line-height:25px;">请返回刚才的页面，输入下方 6 位验证码。</p>
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#eef2ff" style="table-layout:fixed;background-color:#eef2ff;border:1px solid #dce4ff;border-radius:12px;">
           <tr><td align="center" style="padding:20px 4px 4px;">
@@ -54,7 +54,7 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
           </td></tr>
           <tr><td align="center" style="padding:0 8px 18px;color:#43568c;font-size:14px;line-height:22px;">验证码 <strong>5 分钟</strong>内有效</td></tr>
         </table>
-        <p style="margin:18px 0 0;color:#465673;font-size:14px;line-height:24px;">仅用于购买卡密或查询订单时验证邮箱。<strong>请勿向他人透露验证码。</strong></p>
+        <p style="margin:18px 0 0;color:#465673;font-size:14px;line-height:24px;">仅用于购买卡密、领取卡密或查询订单时验证邮箱。<strong>请勿向他人透露验证码。</strong></p>
       </td></tr>
       <tr><td align="center" style="padding:15px 22px 18px;border-top:1px solid #e8edf6;color:#63718c;font-size:13px;line-height:21px;">如果不是你本人操作，请忽略此邮件。</td></tr>
     </table>

@@ -182,7 +182,7 @@ $attemptKey = $liveTest ? 'xgp_live_attempts' : 'xgp_pay_attempts';
 $csrf = $_SESSION['xgp_buy_csrf'] ??= bin2hex(random_bytes(32));
 $plans = $settings = $methods = $cfg = $offers = [];
 $active = $sandbox = $transfer = false;
-$mailReady = $mailSubscribed = false;
+$mailReady = false;
 $mailPaused = '邮箱验证暂不可用，站内购买已暂停。';
 $mailEmail = '';
 $problem = '';
@@ -197,10 +197,7 @@ try {
     } elseif ($storefront) {
         if (!$liveTest) {
             $mailReady = xgpMailCheckoutReady($db);
-            if (!$post) {
-                $mailEmail = xgpMailVerified();
-                $mailSubscribed = $mailEmail!=='' && xgpMailPreference($db);
-            }
+            if (!$post) $mailEmail = xgpMailVerified();
         }
         // Queries and retries of existing orders use the order's frozen terms.
         $methods = buyMethods($db,$admin,$liveTest,$mailReady);
@@ -254,26 +251,34 @@ if ($post) {
         }
         if (buyField('receipt')!=='' || buyField('scope')==='legacy' || $action==='forget')
             buyError('请验证下单邮箱。未绑定邮箱的历史订单请联系管理员核对。',403);
-        if (!$liveTest && in_array($action,['mail_send','mail_verify','mail_logout','mail_news'],true)) {
+        if (!$liveTest && in_array($action,['mail_send','mail_verify','mail_logout'],true)) {
             if ($action==='mail_logout') {
                 xgpMailLogout();
                 buyForgetMailView();
-                buyJson(['email'=>'','subscribed'=>false]);
+                buyJson(['email'=>'']);
             }
-            if ($action==='mail_news') {
-                $email = buyMailIdentity();
-                if (!in_array(buyField('subscribe'),['0','1'],true)) buyError('请选择是否接收站点公告。');
-                xgpMailSubscribe($db,buyField('subscribe')==='1');
-            } else {
-                if ($action==='mail_send') {
-                    if (!xgpMailCheckoutReady($db)) buyError('暂时无法发送验证码，请稍后重试或联系管理员。',503);
-                    xgpMailSendCode($db,buyField('email'));
-                    buyJson(['sent'=>true]);
-                }
-                $email=xgpMailVerify($db,buyField('email'),buyField('code'));
-                buyForgetMailView();
+            if ($action==='mail_send') {
+                if (!xgpMailCheckoutReady($db)) buyError('暂时无法发送验证码，请稍后重试或联系管理员。',503);
+                xgpMailSendCode($db,buyField('email'));
+                buyJson(['sent'=>true]);
             }
-            buyJson(['email'=>$email,'subscribed'=>xgpMailPreference($db)]);
+            $email=xgpMailVerify($db,buyField('email'),buyField('code'));
+            buyForgetMailView();
+            buyJson(['email'=>$email]);
+        }
+        if ($action==='mail_claim_history' || $action==='mail_claim_resend') {
+            if ($liveTest || !in_array(buyField('scope'),['','email'],true)) buyError('请在「我的订单」中验证收卡邮箱。',403);
+            buyMailIdentity();
+            if ($action==='mail_claim_history') {
+                $page=buyField('page');
+                if ($page!=='' && !preg_match('/\A[1-9][0-9]{0,8}\z/',$page)) buyError('请选择有效的页码。');
+                buyJson(xgpClaimMailList($db,$page===''?1:(int)$page));
+            }
+            $ref=buyField('ref');
+            if (!preg_match('/\A[a-f0-9]{32}\z/',$ref)) buyError('请重新选择领取记录。');
+            if (!xgpMailCheckoutReady($db)) buyError('邮件服务暂不可用，请稍后再试。',503);
+            xgpClaimMailResend($db,$ref);
+            buyJson(['requested'=>true]);
         }
         // A test session can never stand in for a verified order mailbox.
         $recent = $admin ? xgpBuyHistory($liveTest) : [];
@@ -322,7 +327,7 @@ if ($post) {
             if ($sandbox && !$admin) buyError('该渠道不可用。',403);
             if (!$liveTest && !$sandbox) {
                 if (!$mailReady) buyError($mailPaused,503);
-                $buyer = ['email'=>buyMailIdentity(),'subscribe'=>buyField('subscribe')==='1'];
+                $buyer = ['email'=>buyMailIdentity()];
             }
             if ((!$legacy || $transfer || isset($_POST['policy'])) && !hash_equals(buyPolicy($methods,$method),buyField('policy'))) {
                 buyError('支付方式或价格规则已变更，请刷新后重新确认。',409);
@@ -506,6 +511,14 @@ if ($selected) foreach ($methods as $id=>$channel) {
         'assure'=>$test ? '仅管理员测试 · 不发放真实卡密' : ($isTransfer ? ($memo ? '备注码必填' : '一次付清，请勿分笔').' · 到账匹配后自动发卡' : '支付宝收款 · 付款成功自动发卡'),
     ];
 }
+// Sort only the rendered options; do not change the method set used for order quotes.
+$displayOrder = xgpPayMethodOrder($db);
+$providers = xgpPaySortChoices($providers, $displayOrder);
+$choices = xgpPaySortChoices($choices, $displayOrder);
+if (!$liveTest && $admin) {
+    $choices = array_filter($choices, static fn($opt, $id) =>
+        $methods[$id]['env'] !== 'sandbox', ARRAY_FILTER_USE_BOTH) + $choices;
+}
 $multiple = count($choices)>1;
 if ($selected && !$choices) {
     $selected=null;
@@ -513,6 +526,12 @@ if ($selected && !$choices) {
 }
 if ($selected) {
     $first=array_key_first($choices);
+    foreach ($choices as $id=>$option) {
+        if (!isset($option['plan_ids']) || in_array($selected['id'],$option['plan_ids'],true)) {
+            $first=$id;
+            break;
+        }
+    }
     if ($liveTest && is_string($_GET['channel']??null) && isset($choices[$_GET['channel']])) $first=$_GET['channel'];
     $firstAmount=$offers[$first]['amount']??'';
 }
@@ -525,15 +544,15 @@ if ($selected) {
 <link rel="icon" href="<?= $h($icon) ?>">
 <title><?= $heading ?> · <?= $h($title) ?></title>
 <link rel="stylesheet" href="assets/css/font-awesome.min.css">
-<link rel="stylesheet" href="assets/css/buy.css?v=108">
+<link rel="stylesheet" href="assets/css/buy.css?v=111">
 <script defer src="assets/js/qrcode.js"></script>
-<?php if ($mailUI): ?><script defer src="assets/js/buy-mail.js?v=2"></script><?php endif; ?>
-<script defer src="assets/js/buy.js?v=108"></script>
+<?php if ($mailUI): ?><script defer src="assets/js/buy-mail.js?v=3"></script><?php endif; ?>
+<script defer src="assets/js/buy.js?v=111"></script>
 <?php if ($udid): ?><script defer src="assets/js/udid.js?v=pay1"></script><?php endif; ?>
 </head>
 <body data-csrf="<?= $csrf ?>"<?= $liveTest ? ' data-live-test="1"' : '' ?>>
 <?php if ($mailUI): ?>
-<template id="mail-template" data-ready="<?= $mailReady?'1':'0' ?>" data-email="<?= $h($mailEmail) ?>" data-subscribed="<?= $mailSubscribed?'1':'0' ?>">
+<template id="mail-template" data-ready="<?= $mailReady?'1':'0' ?>" data-email="<?= $h($mailEmail) ?>">
  <div class="mail-inputs">
   <div class="entry">
    <input type="email" name="email" aria-label="收件邮箱" placeholder="请输入收件邮箱" required maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false">
@@ -573,7 +592,7 @@ if ($selected) {
  <?php else: ?>
  <h2><?= $h($problem ?: ($active?'暂无在售套餐':'本站未开启在线支付')) ?></h2>
  <?php if (!$active && $external!==''): ?><a href="<?= $h($external) ?>" rel="noreferrer" class="primary">前往外部发卡平台 →</a><?php endif; ?>
- <p>站内订单可验证邮箱找回。站外购买的卡密在本站激活后，可在「我的订单 → 设备查卡」查询授权。</p>
+ <p>在「我的订单」验证邮箱即可找回站内购买、活动领取或管理员手动发放的卡密。站外购买的卡密在本站激活后，可在「设备查卡」查询授权。</p>
  <?php endif; ?>
  </section>
  <?php else: ?>
@@ -633,8 +652,7 @@ if ($selected) {
  <form class="mail-box" id="mail-checkout" hidden>
   <h3>收件邮箱 <small>必填</small></h3>
   <div class="mail-controls"></div>
-  <p class="muted">付款后，卡密将发送至此邮箱。无需注册，验证后即可查单。</p>
-  <label class="mail-sub"><input type="checkbox" name="news">接收站点公告（选填）</label>
+  <p class="muted">付款后，卡密和站点通知发送到此邮箱。无需注册，验证后即可查单。</p>
  </form>
  <?php endif; ?>
  <div id="udid-field">
@@ -676,7 +694,7 @@ if ($selected) {
     <?php if ($liveTest): ?>data-live-kind="<?= $h($providers[$id]['test']) ?>"<?php endif; ?>
     <?php if ($liveTest): ?>data-live-amount="<?= $h($offers[$id]['amount']) ?>" data-live-quote="<?= $h($offers[$id]['quote']) ?>" data-live-wait="<?= (int)$offers[$id]['wait'] ?>"<?php endif; ?>
     data-verify="<?= $requireMail && $methods[$id]['env']!=='sandbox' ? '1' : '0' ?>" data-label="<?= $h($option['label']) ?>" data-button="<?= $h($option['button']) ?>" data-assure="<?= $h($option['assure']) ?>" <?= $multiple && $id===$first?'checked':'' ?>>
-   <span class="method"><?php if ($id==='opcpay'): ?><span class="ali opc-icon" aria-hidden="true">OP</span><?php else: ?><span class="ali" aria-hidden="true">支</span><?php endif; ?>
+   <span class="method"><span class="ali" aria-hidden="true">支</span>
     <span class="method-copy"><?= $h($option['name']) ?><small class="sub"><?= $h($option['hint']) ?></small></span>
     <i class="fa fa-check-circle" aria-hidden="true"></i>
    </span>
@@ -724,7 +742,8 @@ if ($selected) {
  <button class="close" type="button" aria-label="关闭">×</button><h2 id="lookup-title"><?= $historyTitle ?></h2>
  <?php if ($mailUI): ?>
  <div class="query-switch" role="group" aria-label="查询方式">
-  <button type="button" id="order-mode" aria-pressed="true" aria-controls="mail-lookup"><i class="fa fa-envelope-o" aria-hidden="true"></i> 邮箱查单</button>
+  <button type="button" id="order-mode" aria-pressed="true" aria-controls="mail-lookup history"><i class="fa fa-shopping-cart" aria-hidden="true"></i> 购买记录</button>
+  <button type="button" id="claim-mode" aria-pressed="false" aria-controls="mail-lookup claim-records"><i class="fa fa-gift" aria-hidden="true"></i> 领取记录</button>
   <button type="button" id="device-mode" aria-pressed="false" aria-controls="device-lookup"><i class="fa fa-mobile" aria-hidden="true"></i> 设备查卡</button>
  </div>
  <section id="device-lookup" data-view="<?= $admin?'admin':'buyer' ?>" hidden>
@@ -735,15 +754,15 @@ if ($selected) {
     <button type="submit" id="device-submit">查询授权</button>
    </div>
   </form>
-  <p id="device-hint" class="muted"><?= $admin?'管理员视图 · 显示已绑定的完整卡密及关联的本站订单。':'在网站或签名工具激活后即可查询。查看完整站内订单，请先在「邮箱查单」验证下单邮箱。' ?></p>
+  <p id="device-hint" class="muted"><?= $admin?'管理员视图 · 显示已绑定的完整卡密及关联的本站订单。':'在网站或签名工具激活后即可查询。找回本站卡密，请在「购买记录」或「领取记录」验证对应邮箱。' ?></p>
   <p role="status" id="device-message"></p>
   <div id="device-results"></div>
  </section>
- <form class="mail-box" id="mail-lookup">
-  <h3>验证下单邮箱</h3>
+ <form class="mail-box" id="mail-lookup" method="post">
+  <h3 id="mail-lookup-label">验证下单邮箱</h3>
   <div class="mail-controls"></div>
   <p class="muted" id="mail-tip">验证后可查看该邮箱最近 200 笔站内订单和完整卡密。已激活的站外卡请选择「设备查卡」。</p>
-  <label class="mail-sub" hidden><input type="checkbox" name="news">接收站点公告</label>
+  <p class="muted" id="claim-tip" hidden>这里显示活动领取和管理员手动发放的卡密。补发只发送原卡密，不会发放新卡。</p>
  </form>
  <?php if ($admin && (xgpBuyHistory(false) || array_filter($methods,static fn($m)=>$m['env']==='sandbox'))): ?>
  <button type="button" id="sandbox-history">查看会话沙箱订单</button>
@@ -756,6 +775,7 @@ if ($selected) {
  </div>
  <p id="history-info" role="status"></p>
  <div id="history"></div>
+ <?php if ($mailUI): ?><div id="claim-records"></div><?php endif; ?>
  <div id="recover-error" class="form-error" role="alert"></div>
 </dialog>
 <dialog id="checkout" aria-labelledby="pay-title" aria-describedby="detail">

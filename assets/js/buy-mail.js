@@ -8,7 +8,7 @@
         const order = $('mail-checkout'), lookup = $('mail-lookup');
         const forms = [order,lookup].filter(Boolean);
         const ready = template.dataset.ready==='1';
-        let email = template.dataset.email, subscribed = template.dataset.subscribed==='1';
+        let email = template.dataset.email;
         let working=false, requested='', cooldown=0, tick;
         template.removeAttribute('data-email');
         const feedback = (form, text, error=false) => {
@@ -30,7 +30,6 @@
                 form.querySelector('[type=submit]').disabled=working || !ready;
                 form.elements.email.disabled=working || !ready;
                 form.elements.code.disabled=working || !ready;
-                form.elements.news.disabled=working;
             }
             if (left<=0) clearInterval(tick);
         }
@@ -42,20 +41,15 @@
                 form.querySelector('.mail-code').hidden=!requested;
                 form.elements.code.value='';
                 form.elements.email.value=requested;
-                form.querySelector('.mail-sub').hidden=form===order ? subscribed || !ready : !email;
-                form.elements.news.checked=form===lookup ? subscribed : false;
                 feedback(form,!email && !ready?'暂时无法发送验证码，请联系站长。':'',!ready);
             }
             refresh();
         }
         function identify(data) {
-            const consent=order?.elements.news.checked;
             email=data.email || '';
-            subscribed=!!data.subscribed;
             requested='';
             if (!email) cooldown=0;
             render();
-            if (email && order && !subscribed && consent) order.elements.news.checked=true;
             onChange();
             if ($('error')) $('error').textContent='';
         }
@@ -68,7 +62,6 @@
                 const result=await call(action,params);
                 done(result);
             } catch (err) {
-                if (form===lookup) form.elements.news.checked=subscribed;
                 feedback(form,err instanceof TypeError || err instanceof SyntaxError?'连接中断，请检查网络后重试。':explain(err),true);
             } finally {
                 working=false;
@@ -93,6 +86,8 @@
             });
         }
         for (const form of forms) {
+            // Discard the retired control if this script loads in an older page.
+            form.querySelector('.mail-sub')?.remove();
             form.querySelector('.mail-controls').append(template.content.cloneNode(true));
             form.querySelector('.send-code').onclick=()=>send(form);
             form.elements.email.addEventListener('keydown',event=>{
@@ -131,24 +126,11 @@
                 });
             };
         }
-        lookup.elements.news.onchange=()=>{
-            const yes=lookup.elements.news.checked;
-            if (working || isBusy() || !email) { lookup.elements.news.checked=subscribed;return; }
-            request(lookup,'mail_news',{buyer:email,subscribe:yes?'1':'0'},'正在保存…',result=>{
-                subscribed=!!result.subscribed;
-                render();
-                feedback(lookup,subscribed?'已订阅站点公告。':'已取消站点公告。仍会接收订单邮件。');
-            });
-        };
         render();
         return {
             get verified(){return !!email;},
             get buyer(){return email;},
             route(method) { if (order) order.hidden=method.dataset.verify!=='1'; },
-            subscribed() {
-                subscribed=true;
-                render();
-            },
             reset() {
                 identify({});
                 for (const form of forms) feedback(form,'请重新验证邮箱。',true);
@@ -162,7 +144,8 @@
                 }
                 return true;
             },
-            subscribe(){return order && !order.hidden && !subscribed && order.elements.news.checked ? '1':'0';}
+            // Cached buy.js v108 still calls this before creating an order.
+            subscribe(){return '0';}
         };
     };
 })();
