@@ -51,8 +51,12 @@ function xgpMailStyle(string $input):string {
     return implode(';',$safe);
 }
 
+function xgpUpdateMailButton(): string {
+    return str_replace(['{{url}}','访问站点首页'], ['{{update_url}}','查看系统更新'], xgpMailHomeButton(true));
+}
+
 function xgpMailLink(string $src,string $token,array $vars):string {
-    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}','{{activate_url}}'],true)
+    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}','{{activate_url}}','{{update_url}}'],true)
         && isset($vars[$src])) $token=$src;
     $dynamic=$src===$token;
     $url=$dynamic?$vars[$token]:$src;
@@ -99,7 +103,9 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
             if ($key==='style') $v=xgpMailStyle($v);
             elseif ($key==='href' && $tag==='a') {
                 $link=$v=xgpMailLink($v,'{{url}}',$vars);
-                if (($link===$vars['{{url}}'] || $link===($vars['{{activate_url}}']??null)) && trim($node->textContent)!=='') $home=true;
+                $destination = isset($vars['{{update_url}}']) ? $link===$vars['{{update_url}}']
+                    : ($link===$vars['{{url}}'] || $link===($vars['{{activate_url}}']??null));
+                if ($destination && trim($node->textContent)!=='') $home=true;
             } elseif ($key==='src' && $tag==='img') $v=xgpMailLink($v,'{{logo}}',$vars);
             elseif ($key==='alt' && $tag==='img' && !str_contains(str_replace('{{site}}','',$v),'{{'))
                 $v=str_replace('{{site}}',$vars['{{site}}'],$v);
@@ -136,6 +142,7 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
         $extra=new DOMDocument();
         $button=xgpMailHomeButton($notice);
         if (isset($vars['{{activate_url}}'])) $button=str_replace('{{url}}','{{activate_url}}',$button);
+        if (isset($vars['{{update_url}}'])) $button=xgpUpdateMailButton();
         $extra->loadHTML('<html><head><meta charset="utf-8"></head><body>'.$button.'</body></html>',LIBXML_NONET);
         $fragment.=$walk($extra->getElementsByTagName('table')->item(0),1);
     }
