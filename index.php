@@ -103,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['activated'])) {
 // 获取网站设置
 $db = Database::getInstance();
 $siteSettings = [];
-$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'announcement', 'announcement_enabled', 'show_shortcut_after_activate', 'sourceicon', 'name', 'payURL', 'xgp_pay_route', 'udid_enabled', 'sourceURL', 'sourceURL_mode'];
+$settingNames = ['site_title', 'site_keywords', 'site_description', 'frontend_title', 'icp_number', 'copyright', 'announcement', 'announcement_enabled', 'announcement_mode', 'announcement_visual', 'show_shortcut_after_activate', 'sourceicon', 'name', 'payURL', 'xgp_pay_route', 'udid_enabled', 'sourceURL', 'sourceURL_mode'];
 $placeholders = implode(',', array_fill(0, count($settingNames), '?'));
 $rows = $db->fetchAll("SELECT name, value FROM " . $db->getTable('config') . " WHERE name IN ($placeholders)", $settingNames);
 foreach ($rows as $row) {
@@ -121,6 +121,12 @@ $icpNumber = $siteSettings['icp_number'] ?? '';
 $copyright = $siteSettings['copyright'] ?? '';
 $announcement = $siteSettings['announcement'] ?? '';
 $announcementEnabled = ($siteSettings['announcement_enabled'] ?? '0') === '1';
+$showNotice = !$activation && !$fromClaim && $announcementEnabled;
+$visualNotice = null;
+if ($showNotice && ($siteSettings['announcement_mode'] ?? '') === 'visual') {
+    require_once __DIR__ . '/includes/xgp-announcement.php';
+    $visualNotice = xgpNoticePublic(xgpNoticeLoad($siteSettings), $frontendTitle);
+}
 $showShortcutAfterActivate = ($siteSettings['show_shortcut_after_activate'] ?? '0') === '1';
 $udidEnabled = ($siteSettings['udid_enabled'] ?? '1') === '1' && xgpUdidAvailable();
 $appstoreUrl = xgpFeedLinkParam($siteSettings);
@@ -143,6 +149,10 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
     <link rel="stylesheet" href="assets/css/tailwind.css">
     <link rel="stylesheet" href="assets/css/font-awesome.min.css">
     <link rel="stylesheet" href="assets/css/style.css">
+    <?php if ($visualNotice !== null): ?>
+    <link rel="stylesheet" href="assets/css/announcement.css?v=2">
+    <script defer src="assets/js/announcement.js?v=2"></script>
+    <?php endif; ?>
     <link rel="icon" href="<?= htmlspecialchars($xgpBrandIcon, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
     <style id="xgp-home-design-20261212">
 /* Homepage-only presentation. Load after the shared stylesheet. */
@@ -1194,14 +1204,30 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
 
     <main class="el-container" id="main-content">
 
-        <?php if (!$activation && !$fromClaim && $announcementEnabled && !empty($announcement)): ?>
+        <?php if ($showNotice && ($visualNotice !== null || $announcement !== '')): ?>
         <div id="announcementModal" class="el-dialog" onclick="if(event.target===this)closeAnnouncement()">
             <div class="el-dialog__body">
                 <div class="el-dialog__header">
                     <span class="el-dialog__title"><i class="fa fa-bullhorn" style="color: var(--el-color-primary); margin-right: 8px;"></i>公告</span>
                     <button class="el-dialog__close" onclick="closeAnnouncement()">&times;</button>
                 </div>
+                <?php if ($visualNotice !== null): ?>
+                <div class="el-dialog__content">
+                    <div id="src-news" data-notice="<?= htmlspecialchars(json_encode($visualNotice, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8') ?>">
+                        <div><?= nl2br(htmlspecialchars(implode("\n", array_filter([
+                            $visualNotice['greeting'], $visualNotice['title'],
+                            $visualNotice['activationTitle'], $visualNotice['activationText'],
+                            $visualNotice['orderTitle'], $visualNotice['orderText'],
+                            $visualNotice['extraTitle'], $visualNotice['extraText']
+                        ], 'strlen')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')) ?></div>
+                        <?php if ($visualNotice['footer'] !== ''): ?>
+                        <div class="sn-foot"><?= htmlspecialchars($visualNotice['footer'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <?php else: ?>
                 <div class="el-dialog__content"><?php echo $announcement; ?></div>
+                <?php endif; ?>
             </div>
         </div>
         <script src="assets/js/index.js"></script>
