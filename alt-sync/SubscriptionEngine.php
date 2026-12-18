@@ -2,12 +2,18 @@
 declare(strict_types=1);
 require_once __DIR__.'/normalize.php';
 require_once __DIR__.'/XgpAppWriter.php';
+require_once __DIR__.'/MultiSource.php';
 
 final class XgpSubscriptionException extends RuntimeException {}
 
 final class XgpSubscriptionEngine {
+    use XgpMultiSource;
     private $db, $prefix, $mysql, $sys, $sourcesTable, $itemTable, $appsTable, $opts;
     private $pricesTable, $pricesReady=false;
+    private $cdnTable, $cdnReady=false;
+    private const CDN_DEFAULT=['enabled'=>0,'kind'=>'jsdelivr','host'=>'cdn.jsdelivr.net','origin'=>''];
+    public const CDN_PROXY='gh-proxy.com';
+    private const CDN_RAW_MAX=20000000;
     public function __construct(PDO $pdo,string $prefix,array $opts=[]) {
         if (!preg_match('/\A[a-zA-Z0-9_]{0,48}\z/D',$prefix)) throw new InvalidArgumentException('Invalid prefix');
         $this->db=$pdo; $this->prefix=$prefix;
@@ -19,6 +25,7 @@ final class XgpSubscriptionEngine {
         $this->sourcesTable="`{$prefix}xgp_sub_sources`";
         $this->itemTable="`{$prefix}xgp_sub_items`";
         $this->pricesTable="`{$prefix}xgp_sub_pricing`";
+        $this->cdnTable="`{$prefix}xgp_sub_cdn`";
         $this->appsTable="`{$prefix}category`";
         $this->opts=$opts;
     }
@@ -72,6 +79,150 @@ final class XgpSubscriptionEngine {
         $r=$this->query("SELECT * FROM {$this->sourcesTable} WHERE id=?",[$id])->fetch(PDO::FETCH_ASSOC);
         if(!$r)$this->error('该订阅源不存在');
         return $r;
+    }
+    private static function cdnRepositoryValid(string $owner,string $repo,string $ref):bool {
+        return preg_match('/\A[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\z/i',$owner) && strpos($owner,'--')===false
+            && preg_match('/\A[a-z0-9_.-]{1,100}\z/i',$repo) && $repo!=='.' && $repo!=='..'
+            && preg_match('/\A[a-z0-9_][a-z0-9_.-]{0,254}\z/i',$ref) && strpos($ref,'..')===false && substr($ref,-1)!=='.';
+    }
+    private static function cdnSegmentValid(string $name):bool {
+        return $name!=='.' && $name!=='..' && preg_match('/\A[\p{L}\p{M}\p{N}._~() +\[\]-]+\z/u',$name);
+    }
+    /** Reject even encoded credentials before forwarding a public path to a third party. */
+    private static function cdnUnsigned(string $url):bool {
+        return strlen($url)<=2048 && !preg_match('~[\x00-\x20\x7f?#\\\\]~',$url)
+            && !preg_match('/(?:gh[pousr]_|github_pat_)/i',rawurldecode($url));
+    }
+    /** Accept only a concrete, unsigned GitHub file. No resolution or requests here. */
+    public static function cdnFilePath(string $url,bool $allowBlob=false):?string {
+        if(!self::cdnUnsigned($url) || !preg_match('~\Ahttps://(raw\.githubusercontent\.com|github\.com|cdn\.jsdelivr\.net)/(.+)\z~i',$url,$m))return null;
+        $host=strtolower($m[1]);$path=explode('/',$m[2]);
+        if(count($path)<4)return null;
+        if($host==='cdn.jsdelivr.net'){
+            if(array_shift($path)!=='gh')return null;
+            $owner=array_shift($path);$spec=array_shift($path);
+            if(substr_count($spec,'@')!==1)return null;
+            [$repo,$ref]=explode('@',$spec);
+        }else{
+            $owner=array_shift($path);$repo=array_shift($path);
+            if($host==='github.com'){
+                $route=array_shift($path);
+                if($route!=='raw' && !($allowBlob && $route==='blob'))return null;
+            }
+            $ref=array_shift($path);
+            if($ref==='refs'){
+                if(count($path)<3 || !in_array(array_shift($path),['heads','tags'],true))return null;
+                $ref=array_shift($path);
+            }
+        }
+        if(!$path || !self::cdnRepositoryValid($owner,$repo,$ref))return null;
+        foreach($path as $i=>$segment){
+            $name=rawurldecode($segment);
+            if(!self::cdnSegmentValid($name))return null;
+            $path[$i]=rawurlencode($name);
+        }
+        return '/gh/'.$owner.'/'.$repo.'@'.$ref.'/'.implode('/',$path);
+    }
+    private static function cdnReleaseAsset(string $url,string $extension):bool {
+        if(!self::cdnUnsigned($url) || !preg_match('~\A(?i:https://github\.com)/([^/]+)/([^/]+)/releases/(?:download/([^/]+)|latest/download)/([^/]+)\z~',$url,$m))return false;
+        return self::cdnRepositoryValid($m[1],$m[2],$m[3]===''?'latest':$m[3])
+            && self::cdnSegmentValid(rawurldecode($m[4])) && strlen($m[4])>strlen($extension)
+            && strcasecmp(substr($m[4],-strlen($extension)),$extension)===0;
+    }
+    public static function cdnSourceEligible(string $url):bool {
+        return self::cdnFilePath($url,true)!==null || self::cdnReleaseAsset($url,'.json');
+    }
+    /** Canonical public hostname only; never accept a URL, IP literal or local suffix. */
+    public static function cdnHostValid(string $host):bool {
+        return strlen($host)<=253 && $host===strtolower($host)
+            && filter_var($host,FILTER_VALIDATE_DOMAIN,FILTER_FLAG_HOSTNAME)
+            && preg_match('/\.(?:[a-z]{2,63}|xn--[a-z0-9-]*[a-z0-9])\z/',$host)
+            && !preg_match('/\.(?:localhost|local|localdomain|lan|home|internal|corp|intranet|private|arpa|onion|test|invalid|example|alt)\z/',$host);
+    }
+    private static function cdnDomain(string $value,bool $proxy):string {
+        $host=strtolower(trim($value,' '));
+        if($host==='')return $proxy?self::CDN_PROXY:self::CDN_DEFAULT['host'];
+        if(preg_match('~\Ahttps://([^/]+)/?\z~',$host,$m))$host=$m[1];
+        if(!self::cdnHostValid($host))throw new XgpSubscriptionException('请填写公网 HTTPS 域名，不含路径、端口或参数');
+        if(in_array($host,['github.com','raw.githubusercontent.com',$proxy?self::CDN_DEFAULT['host']:self::CDN_PROXY],true))
+            throw new XgpSubscriptionException('域名与所选 CDN 类型不匹配');
+        return $host;
+    }
+    /** In auto mode only, origin holds the separate Releases proxy hostname. */
+    public static function cdnOptions(array $options,string $sourceUrl):array {
+        $o=$options+['host'=>'']+self::CDN_DEFAULT;
+        if(!in_array($o['enabled'],[0,1,'0','1',false,true],true) || !in_array($o['kind'],['jsdelivr','ghproxy','auto'],true)
+            || !is_string($o['host']) || !is_string($o['origin']) || ($o['kind']!=='auto' && $o['origin']!==''))
+            throw new XgpSubscriptionException('CDN 设置无效，请刷新后重试');
+        $host=self::cdnDomain($o['host'],$o['kind']==='ghproxy');
+        $origin=$o['kind']==='auto'?self::cdnDomain($o['origin'],true):'';
+        if($host===$origin)throw new XgpSubscriptionException('智能分流需要分别填写 jsDelivr 和 GitHub 代理域名');
+        if($o['enabled'] && !self::cdnSourceEligible($sourceUrl))
+            throw new XgpSubscriptionException('仅支持不带参数的 GitHub 仓库文件或 Releases JSON 订阅源');
+        return ['enabled'=>(int)$o['enabled'],'kind'=>$o['kind'],'host'=>$host,'origin'=>$origin];
+    }
+    /** Pure routing shared by preview and download. A null target means retain the original URL. */
+    public static function cdnDecision(array $options,string $sourceUrl,string $url,?int $size):array {
+        $type='other';
+        $path=null;
+        if(self::cdnReleaseAsset($url,'.ipa'))$type='release';
+        elseif(stripos($url,'https://cdn.jsdelivr.net/')!==0 && preg_match('~/[^/]+\.ipa\z~i',$url)){
+            $path=self::cdnFilePath($url);
+            if($path!==null)$type='raw';
+        }
+        $keep=static fn(string $why)=>['target'=>null,'reason'=>$why,'type'=>$type];
+        if($type==='other'){
+            if(strpbrk($url,'?#')!==false)return $keep('含参数或片段，保留原链');
+            if(stripos($url,'https://cdn.jsdelivr.net/')===0)return $keep('已经使用 jsDelivr，不重复加速');
+            return $keep('不是可加速的公开 GitHub IPA 直链');
+        }
+        try{$o=self::cdnOptions($options,$sourceUrl);}
+        catch(XgpSubscriptionException $e){return $keep($e->getMessage());}
+        if(!$o['enabled'])return $keep('该订阅源未开启 CDN');
+        if($type==='release'){
+            if($o['kind']==='jsdelivr')return $keep('jsDelivr 不支持 Releases 附件');
+            $host=$o['kind']==='auto'?$o['origin']:$o['host'];
+        }else{
+            if($size===null || $size<1)return $keep('仓库文件大小未知');
+            if($size>self::CDN_RAW_MAX)return $keep('仓库文件超过 20 MB');
+            if($o['kind']!=='ghproxy')return ['target'=>'https://'.$o['host'].$path,'reason'=>'仓库文件使用 jsDelivr','type'=>$type];
+            $host=$o['host'];
+        }
+        // The proxy expects a complete HTTPS URL, not a second round of URL encoding.
+        return ['target'=>'https://'.$host.'/'.$url,'reason'=>$type==='release'?'Releases 附件使用 GitHub 代理':'仓库文件使用 GitHub 代理','type'=>$type];
+    }
+    private function normalizeCdn(?array $options,string $url):?array {
+        return $options===null?null:self::cdnOptions($options,$url);
+    }
+    private function hasCdn():bool {
+        return $this->cdnReady || ($this->cdnReady=$this->tableExists('xgp_sub_cdn'));
+    }
+    public function sourceCdn(int $sid):array {
+        if($sid<1 || !$this->hasCdn())return self::CDN_DEFAULT;
+        $row=$this->query("SELECT c.enabled,c.kind,c.host,c.origin,s.url FROM {$this->cdnTable} c
+            JOIN {$this->sourcesTable} s ON s.id=c.source_id WHERE c.source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
+        if(!$row)return self::CDN_DEFAULT;
+        try{return $this->normalizeCdn($row,$row['url']);}
+        catch(XgpSubscriptionException $e){return self::CDN_DEFAULT;}
+    }
+    // Optional DDL must stay outside the MySQL source transaction.
+    private function ensureCdn(?array $cdn):void {
+        if($cdn===null || $cdn===self::CDN_DEFAULT || $this->hasCdn())return;
+        if($this->db->inTransaction())throw new LogicException('Unexpected transaction during CDN setup');
+        $end=$this->mysql?' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4':'';
+        $this->db->exec("CREATE TABLE IF NOT EXISTS {$this->cdnTable} (
+            source_id BIGINT PRIMARY KEY, enabled SMALLINT NOT NULL DEFAULT 0, kind VARCHAR(16) NOT NULL,
+            host VARCHAR(253) NOT NULL, origin VARCHAR(253) NOT NULL)$end");
+        $this->cdnReady=true;
+    }
+    private function saveCdn(int $sid,?array $cdn):void {
+        if($cdn===null)return;
+        if($cdn===self::CDN_DEFAULT){
+            if($this->hasCdn())$this->query("DELETE FROM {$this->cdnTable} WHERE source_id=?",[$sid]);
+            return;
+        }
+        $this->query("REPLACE INTO {$this->cdnTable}(source_id,enabled,kind,host,origin) VALUES (?,?,?,?,?)",
+            [$sid,$cdn['enabled'],$cdn['kind'],$cdn['host'],$cdn['origin']]);
     }
     // Pricing is additive. Old sites do not require a migration on page load or
     // during sync. The first explicit pricing write creates this separate table
@@ -232,7 +383,7 @@ final class XgpSubscriptionEngine {
             $out[$key]=$a;
         }
         if(!$out)$this->error('源中没有可入库的兼容应用（请核对名称、版本和下载地址长度）');
-        return [$out,$notice];
+        return [$out,$notice,count($out)===count($doc['apps'])];
     }
     // Only compare the URL origin canonically; path, query order and escapes can be significant.
     private function urlIdentity(string $url):string {
@@ -293,6 +444,9 @@ final class XgpSubscriptionEngine {
                 if($r['present'])$this->query("UPDATE {$this->itemTable} SET present=0 WHERE id=?",[$r['id']]);
                 ++$result['absent'];
             }
+            $this->clearSourceRecovery($sid);
+            // A different repository must never inherit an active rewrite without review.
+            if($this->hasCdn())$this->query("UPDATE {$this->cdnTable} SET enabled=0 WHERE source_id=?",[$sid]);
             $this->query("UPDATE {$this->sourcesTable} SET url=?,url_hash=?,initialized=1,last_sync=?,last_error=?,revision=revision+1 WHERE id=?",[ $url,hash('sha256',$url),time(),$notice,$sid ]);
             return $result;
         });
@@ -301,36 +455,48 @@ final class XgpSubscriptionEngine {
         return $this->tx(function()use($sid,$expectedRevision){
             $this->checkedSource($sid,$expectedRevision);
             $row=$this->query("SELECT COUNT(*) AS removed_items, COUNT(local_app_id) AS unlinked_apps FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
+            $this->multiForgetSource($sid);
+            $this->saveCdn($sid,self::CDN_DEFAULT);
             if($this->hasPrices())$this->query("DELETE FROM {$this->pricesTable} WHERE source_id=?",[$sid]);
             $this->query("DELETE FROM {$this->itemTable} WHERE source_id=?",[$sid]);
             $this->query("DELETE FROM {$this->sourcesTable} WHERE id=?",[$sid]);
             return ['removed_items'=>(int)$row['removed_items'],'unlinked_apps'=>(int)$row['unlinked_apps']];
         });
     }
-    public function addSource(string $name,string $url,string $policy,string $pricing='free'):int {
+    public function addSource(string $name,string $url,string $policy,string $pricing='free',?array $multi=null,?array $cdn=null):int {
         $this->meta($name,$policy); $url=trim($url);
         $this->validatePrice($pricing);
+        $cdn=$this->normalizeCdn($cdn,$url);
         $apps=$this->document($url);
+        $multi=$this->prepareMultiSource($multi);
+        $this->ensureCdn($cdn);
         if($pricing!=='free')$this->ensurePrices();
-        return $this->tx(function()use($name,$url,$policy,$apps,$pricing){
+        return $this->tx(function()use($name,$url,$policy,$apps,$pricing,$multi,$cdn){
             $hash=hash('sha256',$url);
             $this->availableUrl($url);
             $this->query("INSERT INTO {$this->sourcesTable} (name,url,url_hash,policy) VALUES(?,?,?,?)",[trim($name),$url,$hash,$policy]);
             $id=(int)$this->db->lastInsertId();
+            $this->saveCdn($id,$cdn);
             if($pricing!=='free')$this->savePrice($id,0,$pricing,null);
+            if($multi!==null)$this->writeMultiSource($id,$multi);
             $this->ingest($this->source($id),$apps);return $id;
         });
     }
-    public function updateSource(int $id,string $name,string $policy,bool $enabled,?string $pricing=null,?int $expectedRevision=null):void {
+    public function updateSource(int $id,string $name,string $policy,bool $enabled,?string $pricing=null,?int $expectedRevision=null,?array $multi=null,?array $cdn=null):void {
         $this->meta($name,$policy);
-        if($pricing!==null){
-            $this->validatePrice($pricing);
-            if($expectedRevision!==null)$this->checkedSource($id,$expectedRevision);
-            if($pricing!=='free')$this->ensurePrices();
-        }
-        $this->tx(function()use($id,$name,$policy,$enabled,$pricing,$expectedRevision){
-            if($expectedRevision===null)$this->source($id);
-            else $this->checkedSource($id,$expectedRevision);
+        if($pricing!==null)$this->validatePrice($pricing);
+        if($cdn!==null){
+            $source=$expectedRevision===null?$this->source($id):$this->checkedSource($id,$expectedRevision);
+            $cdn=$this->normalizeCdn($cdn,$source['url']);
+        }elseif($expectedRevision!==null)$this->checkedSource($id,$expectedRevision);
+        if($pricing!==null && $pricing!=='free')$this->ensurePrices();
+        $multi=$this->prepareMultiSource($multi);
+        $this->ensureCdn($cdn);
+        $this->tx(function()use($id,$name,$policy,$enabled,$pricing,$expectedRevision,$multi,$cdn){
+            $current=$expectedRevision===null?$this->source($id):$this->checkedSource($id,$expectedRevision);
+            $this->saveCdn($id,$this->normalizeCdn($cdn,$current['url']));
+            if($multi!==null)$this->writeMultiSource($id,$multi);
+            if(!$enabled && ($multi===null || !empty($multi['probe'])))$this->clearSourceRecovery($id);
             if($pricing!==null && ($this->priceRules($id,[])[0]['pricing']??'free')!==$pricing){
                 // Freeze existing inherited prices at the local value. A new
                 // default applies only to unimported apps or explicit reapply.
@@ -347,7 +513,7 @@ final class XgpSubscriptionEngine {
             $where.=' AND state=?';$args[]=$state;
         }
         if(trim($search)!==''){$where.=" AND (name LIKE ? ESCAPE '!' OR bundle LIKE ? ESCAPE '!')"; $p='%'.strtr(trim($search),['!'=>'!!','%'=>'!%','_'=>'!_']).'%';$args[]=$p;$args[]=$p;}
-        $limit=max(1,min(100,$limit));$offset=(max(1,min(100000,$page))-1)*$limit;
+        $limit=max(1,min(200,$limit));$offset=(max(1,min(1000000,$page))-1)*$limit;
         $total=(int)$this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where",$args);
         $rows=$this->all("SELECT id,bundle,name,version,state,present,local_app_id,issue,payload,
             (SELECT CASE WHEN c.bt2b='1' THEN '1' ELSE '0' END FROM {$this->appsTable} c WHERE c.id=i.local_app_id) AS local_lock
@@ -426,6 +592,20 @@ final class XgpSubscriptionEngine {
                 if($r['present'] && strpos($r['bundle'],'@name:')===0)$lostNameKey=true;
             }
         }
+        $multi=$this->multiSettings();
+        $lost=array_diff_key($existing,$apps);
+        $protected=false;
+        if($multi['enabled'] && $source['initialized']){
+            $previous=count(array_filter($existing,static function($r){return (int)$r['present'];}));
+            $loss=count(array_filter($lost,static function($r){return (int)$r['present'];}));
+            $protected=!(bool)($document[2]??false) || ($multi['drop'] && $previous>0 && $loss*100 >= $previous*$multi['drop']);
+            if($protected && $lost)$notice='目录不完整或应用减少达到保护阈值，已暂停缺失计数。'.$notice;
+            $this->multiPresence($existing,$lost,$protected);
+        }
+        $deleted=[];
+        if($multi['enabled'] && $source['policy']==='auto' && $source['initialized']){
+            $deleted=array_fill_keys($this->query("SELECT DISTINCT bundle FROM {$this->itemTable} WHERE state='excluded' AND issue='本地应用已删除' AND bundle NOT LIKE '@%'")->fetchAll(PDO::FETCH_COLUMN),true);
+        }
         $todo=[]; $newState=$source['initialized'] && $source['policy']==='auto'?'subscribed':'pending';
         foreach($apps as $key=>$a){
             $args=$this->itemValues($a,$existing[$key]??null);
@@ -439,14 +619,15 @@ final class XgpSubscriptionEngine {
                 $nameKey=$this->nameKey($args[0]);
                 $uncertain=isset($missingFallback[$nameKey]) ||
                     (isset($a['source_key']) && ($lostNameKey || isset($missingNames[$nameKey])));
-                $state=$uncertain?'pending':$newState;
+                $state=$uncertain||isset($deleted[$key])?'pending':$newState;
                 $this->query("INSERT INTO {$this->itemTable} (name,version,payload,source_id,bundle,state) VALUES(?,?,?,?,?,?)",array_merge($args,[$sid,$key,$state]));
                 $id=(int)$this->db->lastInsertId();$sum['discovered']++;
             }
             if($state==='subscribed')$todo[]=$id;
         }
-        foreach($existing as $r)if($r['present'])$this->query("UPDATE {$this->itemTable} SET present=0 WHERE id=?",[$r['id']]);
-        if($todo)$this->applyIds($sid,$todo,$sum);
+        if($multi['enabled'])$this->multiLog('源 #'.$sid.' · 目录 '.count($apps).' 项 · 新发现 '.$sum['discovered'].' · '.($protected?'目录保护，未累计缺失':'未匹配 '.count($existing).' 项'));
+        if(!$protected)foreach($existing as $r)if($r['present'])$this->query("UPDATE {$this->itemTable} SET present=0 WHERE id=?",[$r['id']]);
+        if($todo && !$multi['enabled'])$this->applyIds($sid,$todo,$sum);
         $this->query("UPDATE {$this->sourcesTable} SET initialized=1,last_sync=?,last_error=?,revision=revision+1 WHERE id=?",[time(),$notice,$sid]);
         return $sum;
     }
@@ -535,10 +716,14 @@ final class XgpSubscriptionEngine {
             if($state==='subscribed' && (!$s['enabled'] || $this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where AND present=0",$args)))$this->error('请先启用此源，并仅选择上游仍存在的应用');
             // A source-only identity has no global marker to rediscover on
             // resubscribe. Reserve its link, but never refresh an excluded item.
+            if($state==='excluded' && $this->hasMulti()){
+                $this->query("UPDATE {$this->mt('apps')} SET locked_item=0 WHERE locked_item IN ($ph)",$ids);
+                $this->query("UPDATE {$this->mt('apps')} SET active_item=0,active_url_hash='' WHERE active_item IN ($ph)",$ids);
+            }
             $unlink=$state==='excluded'?",local_app_id=CASE WHEN bundle LIKE '@%' THEN local_app_id ELSE NULL END":'';
             $this->query("UPDATE {$this->itemTable} SET state=?,issue=''".$unlink." WHERE $where",array_merge([$state],$args));
             $sum=$this->summary();
-            if($state==='subscribed')$this->applyIds($sid,$ids,$sum);
+            if($state==='subscribed' && !$this->multiSettings()['enabled'])$this->applyIds($sid,$ids,$sum);
             $this->query("UPDATE {$this->sourcesTable} SET revision=revision+1 WHERE id=?",[$sid]);
             return $sum;
         });
@@ -556,6 +741,7 @@ final class XgpSubscriptionEngine {
         }catch(Throwable $e){
             $msg=$e instanceof XgpSubscriptionException?$e->getMessage():'同步未完成，当前源的事务未提交';
             $this->query("UPDATE {$this->sourcesTable} SET last_error=? WHERE id=? AND revision=?",[$msg,$sid,$s['revision']]);
+            if($this->multiSettings()['enabled'])$this->multiLog('源 #'.$sid.' · 同步失败，保留上次目录');
             throw new XgpSubscriptionException($msg);
         }
     }
@@ -568,6 +754,13 @@ final class XgpSubscriptionEngine {
             $keys=$this->query("SELECT bundle FROM {$this->itemTable} WHERE local_app_id IN ($ph)",$chunk)->fetchAll(PDO::FETCH_COLUMN);
             foreach($this->all("SELECT keywords FROM {$this->appsTable} WHERE id IN ($ph)",$chunk) as $r){
                 if(preg_match_all('/^\h*Bundle ID\h*[:：]\h*([a-zA-Z0-9][a-zA-Z0-9._-]{0,254})\h*\r?$/miu',(string)$r['keywords'],$m)===1)$keys[]=strtolower($m[1][0]);
+            }
+            // Explicit variants can share a package id. Keep the other
+            // variant's ownership and its independently selected candidates.
+            if($this->hasMulti()){
+                $this->multiDeleted($chunk);
+                $stillUsed=$this->query("SELECT DISTINCT i.bundle FROM {$this->itemTable} i LEFT JOIN {$this->mt('links')} l ON l.item_id=i.id WHERE (i.local_app_id IS NOT NULL AND i.local_app_id NOT IN ($ph)) OR l.app_id>0",$chunk)->fetchAll(PDO::FETCH_COLUMN);
+                $keys=array_diff($keys,$stillUsed);
             }
             $this->excludeDeletedBundles($keys);
         }

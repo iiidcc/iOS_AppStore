@@ -2,6 +2,8 @@
 // Custom extension for the XooUooX/iOS_AppStore platform; not part of the upstream base.
 
 // Helpers for the authenticated application list. This file has no HTTP actions.
+require_once __DIR__ . '/class.app.php';
+
 final class XgpBulkInput extends RuntimeException {}
 
 function xgpBulkEsc($s) {
@@ -111,6 +113,7 @@ function xgpBulkExecute(PDO $pdo, $prefix, $operation, array $selected, $engine 
             $stmt = $pdo->prepare("UPDATE `$table` SET status=? WHERE id IN ($in)");
             $stmt->execute(array_merge([$operation === 'hide' ? 'hidden' : 'normal'], $ids));
         }
+        App::clearAutoHidden($pdo, $prefix, $ids);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();

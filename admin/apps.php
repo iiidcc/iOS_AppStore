@@ -200,9 +200,10 @@ if (isset($_POST['action']) && $_POST['action'] === 'edit') {
         'flag' => intval($row['flag'] ?? 0),
         'image' => $imageUrl,
         'weigh' => intval($row['weigh'] ?? 0),
-        'status' => $row['status'] ?? 'normal',
         'beizhu' => $row['beizhu'] ?? ''
     ];
+    // A partial edit must not silently re-enable a hidden application.
+    if (isset($row['status'])) $data['status'] = $row['status'];
     
     if (empty($data['name']) || empty($data['bt1a'])) {
         redirectAfterPost('apps.php', '应用名称和下载地址不能为空', 'danger');
