@@ -1,33 +1,54 @@
-# iOS 软件源管理系统
+<h1 align="center">iOS_AppStore</h1>
 
-用它搭建自己的 iOS 软件源。用户可以在网页上搜索应用、查看版本和简介。将软件源添加到全能签、轻松签或万能签后，就能在签名工具里下载应用。
+<p align="center">
+  <strong>自建 iOS 软件源管理系统</strong><br>
+  支持全能签、轻松签、万能签
+</p>
 
-[**⬇ 下载最新版完整安装包**](https://github.com/iiidcc/ios-source-manager/releases/latest/download/ios-source-manager-full.zip) · [更新说明](https://github.com/iiidcc/ios-source-manager/releases/latest)
+<p align="center">
+  <a href="https://github.com/iiidcc/iOS_AppStore/releases/latest/download/ios-source-manager-full.zip"><strong>⬇ 下载最新版完整安装包</strong></a>　·　<a href="https://github.com/iiidcc/iOS_AppStore/releases/latest">更新说明</a><br>
+  <a href="#宝塔安装">宝塔安装</a>　·　<a href="#首次使用">首次使用</a>　·　<a href="#系统更新">系统更新</a>　·　<a href="#常见问题">常见问题</a>
+</p>
+
+---
+
+## 📋 项目概述
+
+用 **iOS_AppStore** 搭建自己的 iOS 软件源。站长可以手动添加应用，也可以从多个源挑选应用并定时同步新版本。
+
+用户在网页上搜索应用、查看版本和简介，再用签名工具订阅软件源、下载应用。每款应用都可以单独设置为免费或需要卡密授权。
+
+### 🎯 核心功能
+
+| 功能 | 可以做什么 |
+| :--- | :--- |
+| **应用管理** | 编辑图标、版本、简介和安装包地址，按分类管理应用，随时上架或下架。 |
+| **多源订阅** | 只同步选中的应用。多个源提供同一款应用时，可调整来源优先级。 |
+| **下载维护** | 按源开启下载地址检测或 GitHub 下载加速，查看异常记录。 |
+| **卡密与设备** | 批量生成、分组和禁用卡密，查看绑定的设备、激活时间和授权期限。 |
+| **订单与发卡** | 支持付款后自动发卡、活动领卡和手动发卡。用户验证邮箱后可查单、找回卡密。 |
+| **站点管理** | 配置公告和联系方式、编辑邮件模板，查看下载和营收统计。 |
+
+## 🖼️ 程序截图
+
+点击截图可查看大图。
 
 | 首页与卡密激活 | 应用中心 | 订阅源管理 |
 | :---: | :---: | :---: |
 | [![首页与卡密激活][home]][home] | [![应用中心][catalog]][catalog] | [![订阅源管理][admin]][admin] |
 
-[home]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/home.png
-[catalog]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/catalog.png
-[admin]: https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/admin.png
-
-## 主要功能
-
-- **管理应用**：添加应用、整理分类，随时上架或下架。
-- **同步更新**：定时从多个软件源获取新应用和新版本，不用逐个手动更新。
-- **设置下载权限**：可以免费开放应用，也可以要求用户先激活卡密。
-- **发放卡密**：可以免费送卡，也能在用户站内付款后自动发卡。用户验证邮箱后可找回本站发放的卡密。
-- **查看统计**：看看哪些应用下载最多，站内订单带来了多少收入。
+[home]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/home.png
+[catalog]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/catalog.png
+[admin]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/admin.png
 
 ## 服务器推荐 · 雨云香港三区（推广）
 
 **免备案 · 极速三网 · 不限流量 · 年付 7 折**
 
 <p align="center">
-  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-entry.png" width="208" alt="雨云香港三区 KVM 入门版，1 核 1 GB，¥25/月起，点击购买（推广）"></a>&nbsp;
-  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-standard.png" width="208" alt="雨云香港三区 KVM 标配版，2 核 2 GB，¥33/月起，点击购买（推广）"></a>&nbsp;
-  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/ios-source-manager/main/assets/preview/hk-plus.png" width="208" alt="雨云香港三区 KVM 中配版，2 核 4 GB，¥48/月起，点击购买（推广）"></a>
+  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/hk-entry.png" width="208" alt="雨云香港三区 KVM 入门版，1 核 1 GB，¥25/月起，点击购买（推广）"></a>&nbsp;
+  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/hk-standard.png" width="208" alt="雨云香港三区 KVM 标配版，2 核 2 GB，¥33/月起，点击购买（推广）"></a>&nbsp;
+  <a href="https://www.rainyun.com/NTc3NDY3_" target="_blank" rel="noopener noreferrer"><img src="https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/hk-plus.png" width="208" alt="雨云香港三区 KVM 中配版，2 核 4 GB，¥48/月起，点击购买（推广）"></a>
 </p>
 
 消费按[会员等级](https://www.rainyun.com/docs/platform/expense/vip)返积分。基础用户返 **10%**，完成实名认证并升至 **V 级会员** 后再购买返 **20%**。<br>
@@ -35,9 +56,13 @@
 
 **选购路径**：登录后进入控制台 → 云产品 → 云服务器 → 亚太地区 → 中国香港 → 极速三网（三区）
 
-## 运行环境与宝塔安装
+---
 
-**新站**请下载完整包 `ios-source-manager-full.zip`。已有站点请看[系统更新](#系统更新)，无需重装。
+## 🚀 快速开始
+
+新站请使用本页顶部的 **完整安装包** `ios-source-manager-full.zip`。已安装的站点请看[系统更新](#系统更新)，无需重装。
+
+### 运行环境
 
 | 运行环境 | 安装要求 |
 | --- | --- |
@@ -49,7 +74,7 @@
 
 **只需补齐缺少的扩展。** 在宝塔「软件商店 → 已安装」找到对应的 PHP 版本，点击「设置 → 安装扩展」。
 
-### 安装步骤
+### 宝塔安装
 
 1. **添加站点**：进入宝塔「网站 → PHP 项目 → 添加站点」，填写域名，数据库选 **MySQL**，PHP 版本选 **8.x**。宝塔会同时创建数据库，记下库名、用户名和密码即可。
 2. **开启 HTTPS**：在站点设置中为域名配置 SSL 证书。运行目录选 `/`，默认首页设为 `index.php`。
@@ -59,65 +84,76 @@
 
 **后台入口**：`https://你的域名/admin/login.php`
 
-> **安装按钮不可用？** 查看向导顶部「环境检查 → 安装必需」，按提示补齐后刷新页面。
+### 首次使用
 
-## 自动同步订阅源
+新站没有预置应用，可通过以下任意一种方式添加：
 
-**所有订阅源共用一条任务。** 不使用订阅源可跳过。
+| 方式 | 操作步骤 |
+| :--- | :--- |
+| **手动添加** | 打开「应用管理 → 添加应用」，填写应用名称、版本号和安装包地址，状态选「正常」，点击「确定」。 |
+| **从订阅源选择** | 打开「订阅源管理」，按提示启用。添加源名称和 HTTPS 订阅地址，点击「读取并添加源」，在「选择 App」中勾选应用，再点「订阅所选」。 |
 
-1. 在网站后台「订阅源管理」启用订阅源，选好要同步的应用。
-2. 在宝塔「计划任务」中添加任务，类型选 **Shell 脚本**，名称填「软件源自动同步」，执行周期选 **每小时的第 0 分钟**。
-3. 把下面这行粘贴到「脚本内容」，将 `/www/wwwroot/你的域名` 换成网站的实际根目录，保存任务。
+回到首页，进入「应用中心」搜索刚添加的应用。在手机上打开应用详情，选择已安装的签名工具即可添加软件源。
+
+### 自动同步订阅源
+
+**所有订阅源共用一条宝塔计划任务。** 只手动添加应用的站点可以跳过。
+
+1. 在宝塔「计划任务」中添加任务，类型选 **Shell 脚本**，名称填「软件源自动同步」，执行周期选 **每小时的第 0 分钟**。
+2. 将下面这行粘贴到「脚本内容」，把 `/www/wwwroot/你的域名` 换成网站的实际根目录，保存任务。
 
 ```sh
 /bin/sh "/www/wwwroot/你的域名/alt-sync/run.sh"
 ```
 
-下个整点后，到「订阅源管理」查看同步记录。
+下个整点后，到「订阅源管理」查看该源的「最近同步」时间。也可以点击「立即同步此源」手动检查。
 
-## 系统更新
+### 系统更新
 
-**v2.0.2 及以上版本**：先备份网站和数据库，再到后台「网站管理 → 系统更新」按提示升级。
+从 **v2.0.2** 起，先备份网站文件和数据库，再进入后台「网站管理 → 系统更新」，点击「检查更新」。有新版本时，点击「下载并校验」，查看变更后再确认更新。
 
-## 更多说明
+> 后台回退只恢复程序文件，不恢复数据库。不要把在线更新包当作新站安装包使用。
 
-<details open>
-<summary><strong>目录结构</strong></summary>
+---
 
-完整安装包直接解压到网站根目录：
+## 📁 目录结构
 
 ```text
 网站根目录/
-├── admin/              管理后台
-│   └── login.php       后台登录
-├── alt-sync/           订阅同步程序
-│   └── run.sh          宝塔计划任务入口
-├── appstore/           软件源访问入口 /appstore/
-├── assets/             样式、脚本和字体
-├── includes/           公共功能和数据库操作
-├── uploads/            随包提供的默认图标
-├── index.php           首页与卡密激活
-├── app.php             应用中心
-├── appstore.php        软件源内容生成
-├── download.php        已授权下载跳转与统计
-├── api.php             卡密激活与设备验证接口
-├── kami.php            卡密领取
-├── purchase.php        软件源统一购买入口
-├── buy.php             本站购卡、邮箱查单与设备查卡
-├── pay-notify.php      支付宝异步通知
-├── udid.php            在线获取 UDID
-├── docs.php            帮助文档
-├── install.php         网页安装向导
-├── install.sql         安装向导使用的建表脚本
-├── version.txt         版本号
-├── README.md           安装说明
-├── LICENSE             开源协议
-└── NOTICE.md           来源与第三方声明
+├── admin/          管理后台
+├── alt-sync/       订阅同步与计划任务
+├── appstore/       软件源订阅入口
+├── assets/         样式、脚本和字体
+├── includes/       公共功能
+├── uploads/        站点图标等资源
+├── index.php       首页与卡密激活
+├── app.php         应用中心
+├── buy.php         购买卡密与查询订单
+├── kami.php        活动领卡
+├── install.php     网页安装向导
+├── install.sql     安装向导使用的建表脚本
+└── version.txt     当前版本
 ```
 
-安装成功后，根目录会自动生成 `config.php`（站点配置）和 `install.lock`（安装锁），无需手动创建。
+安装成功后会自动生成 `config.php` 和 `install.lock`，不用手动创建。
 
-</details>
+## 常见问题
+
+**安装按钮为什么点不了？**
+
+查看安装向导顶部「环境检查 → 安装必需」，按提示补齐缺少的扩展或调整目录权限，刷新页面后再试。
+
+**添加了订阅源，应用中心为什么还是空的？**
+
+首次读取只会列出应用目录。请在「选择 App」中勾选应用并点击「订阅所选」，再到「应用管理」确认应用已上架。
+
+**用户如何获取 UDID 并激活？**
+
+用需要授权的 iPhone 或 iPad 在 Safari 打开网站的 HTTPS 首页，点击「获取 UDID」，按提示操作。回到首页填入卡密，核对设备后点击「立即激活」。
+
+**怎样给指定邮箱发一张卡？**
+
+先在「邮件中心」配置 SMTP，测试收信成功后开启「邮箱验证与自动发卡」。在「套餐管理」添加套餐，再到「卡密管理 → 手动发卡」，填写邮箱并选择套餐。
 
 ---
 
