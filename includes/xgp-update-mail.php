@@ -4,7 +4,7 @@ declare(strict_types=1);
 require_once __DIR__.'/xgp-mail.php';
 require_once __DIR__.'/xgp-mail-editor.php';
 
-// A single administrator-only template. No buyer, campaign, or card records.
+// Original administrator-only preset, including existing customizations in system-update.
 function xgpUpdateMailPreset(): array
 {
     $content = <<<'HTML'
@@ -27,14 +27,7 @@ HTML;
 
 function xgpUpdateMailLoad($db): array
 {
-    // The template table may not exist yet. Never create it from an update check.
-    try {
-        $saved = xgpMailEditorRead($db, 'system-update');
-    } catch (PDOException $e) {
-        if ($e->getCode() !== '42S02' && !(xgpMailSqlite($db) && str_contains($e->getMessage(), 'no such table'))) throw $e;
-        $saved = null;
-    }
-    return $saved ?? xgpMailEditorDefaults(xgpUpdateMailPreset());
+    return xgpSystemMailLoad($db, 'update', xgpSystemMailCurrent($db, 'update'));
 }
 
 function xgpUpdateMailFields(): array
@@ -107,11 +100,7 @@ function xgpUpdateMailPreview($db, string $subject, string $body, string $format
 
 function xgpUpdateMailSave($db, array $copy): void
 {
-    $copy = array_intersect_key($copy, ['subject'=>1,'body'=>1,'format'=>1]);
-    xgpUpdateMailPreview($db, $copy['subject'], $copy['body'], $copy['format']);
-    if ($db->getPdo()->inTransaction()) throw new LogicException('请在事务外保存更新通知模板。');
-    xgpMailEditorEnsure($db);
-    xgpMailEditorWrite($db, 'system-update', $copy);
+    xgpSystemMailSave($db, 'update', 'site', $copy);
 }
 
 // Called only after the updater verifies a newer release and reserves this

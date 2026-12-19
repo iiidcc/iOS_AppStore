@@ -6,6 +6,7 @@ require_once __DIR__.'/xgp-mail-retention.php';
 
 require_once __DIR__.'/xgp-claim-template.php';
 require_once __DIR__.'/xgp-claim-mail.php';
+require_once __DIR__.'/xgp-mail-system.php';
 
 // Verified ownership is independent of the payment and claim ledgers.
 function xgpMailSql($db,string $sql,array $params=[]): PDOStatement {
@@ -169,10 +170,46 @@ function xgpMailPreview(string $subject,string $body,bool $notice=false,string $
 function xgpMailSite($db): string {
     return xgpMailBrand($db)['site'];
 }
-function xgpMailTest($db,string $recipient): void {
+/** Read the selected saved layout with sample values only. Never enqueue jobs or issue credentials. */
+function xgpMailTestPreview($db,string $scope):array {
+    require_once __DIR__.'/xgp-mail-editor.php';
+    if (in_array($scope,['otp','update','digest'],true)) {
+        $id=xgpSystemMailCurrent($db,$scope);
+        $copy=xgpSystemMailLoad($db,$scope,$id);
+        return xgpSystemMailPreview($db,$scope,$copy['subject'],$copy['body'],$copy['format']);
+    }
+    if ($scope==='paid') {
+        $copy=xgpMailConfig($db);
+        return xgpMailPreview($copy['subject'],$copy['body'],false,$copy['format'],$db);
+    }
+    if ($scope==='notice') {
+        $presets=xgpMailPresets(true);
+        try {
+            $id=xgpMailEditorRead($db,'notice-current')['id']??'news';
+            if (!isset($presets[$id])) $id='news';
+            $copy=xgpMailEditorLoad($db,true,$id,[],$presets[$id]);
+        } catch (PDOException $e) {
+            if ($e->getCode()!=='42S02' && !(xgpMailSqlite($db) && str_contains($e->getMessage(),'no such table'))) throw $e;
+            $copy=xgpMailEditorDefaults($presets['news']);
+        }
+        return xgpMailPreview($copy['subject'],$copy['body'],true,$copy['format'],$db);
+    }
+    if ($scope==='claim' || $scope==='grant') {
+        $claim=$scope==='claim';
+        $presets=xgpMailPresets(false,$claim,!$claim);
+        $id=$claim?xgpClaimTemplateCurrent($db):xgpGrantTemplateCurrent($db);
+        if (!isset($presets[$id])) $id=array_key_first($presets);
+        $copy=$claim?xgpClaimTemplateLoad($db,$id,$presets[$id]):xgpGrantTemplateLoad($db,$id,$presets[$id]);
+        return $claim?xgpClaimTemplatePreview($db,$copy['subject'],$copy['body'],$copy['format'])
+            :xgpGrantTemplatePreview($db,$copy['subject'],$copy['body'],$copy['format']);
+    }
+    throw new InvalidArgumentException('请选择要试发的邮件类型。');
+}
+
+function xgpMailTest($db,string $recipient,string $scope='paid'): void {
     $cfg=xgpMailSettings($db); $to=xgpSmtpNormalizeEmail($recipient);
-    $preview=xgpMailPreview($cfg['subject'],$cfg['body'],false,$cfg['format'],$db);
-    $label='这是一封测试邮件，不对应真实订单。';
+    $preview=xgpMailTestPreview($db,$scope);
+    $label='这是一封测试邮件，使用示例数据，不对应真实订单或验证码。';
     $html=$preview['html']===null?null:preg_replace('/<body[^>]*>/', '$0<div style="text-align:center;background-color:#fff5db;padding:12px;color:#835100;">'.$label.'</div>', $preview['html'],1);
     xgpSmtpSend($cfg,$to,'【试发】'.$preview['subject'],$label."\n\n".$preview['body'],$html);
 }
@@ -203,10 +240,9 @@ function xgpMailSendCode($db,string $email):void {
     xgpMailRate($db,'otp-email:'.$to,60,1);
     $code=sprintf('%06d',random_int(0,999999));
     unset($_SESSION['xgp_mail_code']);
-    require_once __DIR__.'/xgp-mail-otp.php';
     try {
         $brand=xgpMailBrand($db);
-        $message=xgpMailOtp($brand,$code);
+        $message=xgpSystemMailOtp($db,$code,$brand);
         if (trim($cfg['sender_name']??'')==='' && preg_match('/\A[^\p{Cc}\x{2028}\x{2029}]{1,60}/u',$brand['site'],$match)) {
             $cfg['sender_name']=$match[0];
         }

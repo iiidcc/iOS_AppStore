@@ -92,7 +92,7 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     <?php if ($activeMenu === 'card_keys'): ?><link rel="stylesheet" href="assets/css/card_keys.css?v=4"><?php endif; ?>
     <link rel="stylesheet" href="assets/css/devices.css?v=2">
     <link rel="stylesheet" href="assets/css/blacklist.css">
-    <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=5"><?php endif; ?>
+    <?php if ($activeMenu === 'mail'): ?><link rel="stylesheet" href="assets/css/mail.css?v=6"><?php endif; ?>
     <?php if ($paymentChannel === 'opcpay'): ?><link rel="stylesheet" href="assets/css/opcpay.css?v=1"><?php endif; ?>
     <?php if ($paymentChannel): ?>
     <style>

@@ -27,12 +27,24 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
     }
     // Trusted fixed layout, with dynamic values escaped above. Keep the digits
     // together as one text node so selection and phone autofill still work.
+    $panel = xgpMailOtpPanel($title,$logoCell,$pin,'5');
     $html = <<<HTML
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background-color:#f2f5fc;color:#263958;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">请返回刚才的页面完成邮箱验证，验证码 5 分钟内有效。</div>
+{$panel}
+</body>
+</html>
+HTML;
+    return compact('subject', 'body', 'html');
+}
+
+// The editor gets the original panel with placeholders, never a rendered OTP.
+function xgpMailOtpPanel(string $title, string $logoCell, #[\SensitiveParameter] string $pin, string $minutes): string
+{
+    return <<<HTML
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f2f5fc">
   <tr><td align="center" style="padding:24px 12px;">
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:100%;max-width:548px;table-layout:fixed;background-color:#ffffff;border:1px solid #e2e8f5;border-radius:18px;">
@@ -52,7 +64,7 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
           <tr><td align="center" style="padding:20px 4px 4px;">
             <strong dir="ltr" style="display:block;color:#3244be;font-family:Menlo,Consolas,'Courier New',monospace;font-size:34px;line-height:44px;letter-spacing:5px;padding-left:5px;white-space:nowrap;">{$pin}</strong>
           </td></tr>
-          <tr><td align="center" style="padding:0 8px 18px;color:#43568c;font-size:14px;line-height:22px;">验证码 <strong>5 分钟</strong>内有效</td></tr>
+          <tr><td align="center" style="padding:0 8px 18px;color:#43568c;font-size:14px;line-height:22px;">验证码 <strong>{$minutes} 分钟</strong>内有效</td></tr>
         </table>
         <p style="margin:18px 0 0;color:#465673;font-size:14px;line-height:24px;">仅用于购买卡密、领取卡密或查询订单时验证邮箱。<strong>请勿向他人透露验证码。</strong></p>
       </td></tr>
@@ -60,8 +72,5 @@ function xgpMailOtp(array $brand, #[\SensitiveParameter] string $pin): array
     </table>
   </td></tr>
 </table>
-</body>
-</html>
 HTML;
-    return compact('subject', 'body', 'html');
 }

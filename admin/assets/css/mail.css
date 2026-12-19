@@ -3,7 +3,7 @@
 .xmail [hidden]{display:none!important}
 .xmail a:not(.btn){color:#1d58b5;text-decoration:none}
 .xmail a:not(.btn):hover{text-decoration:underline;text-underline-offset:4px}
-.xmail .xm-tabs{display:flex;gap:26px;margin-bottom:20px;border-bottom:1px solid var(--gray-200)}
+.xmail .xm-tabs{display:flex;flex-wrap:wrap;gap:4px clamp(14px,2vw,26px);margin-bottom:20px;border-bottom:1px solid var(--gray-200)}
 .xmail .xm-tabs a{display:flex;align-items:center;justify-content:center;border-bottom:3px solid transparent;padding:5px 3px 13px;font-size:15px;font-weight:600;color:var(--gray-600)}
 .xmail .xm-tabs a:hover,.xmail .xm-tabs a[aria-current]{color:#1d58b5;border-color:#367aeb;text-decoration:none}
 .xmail .xm-kinds{display:inline-flex;padding:4px;margin-bottom:16px;gap:4px;background:#e8eef7;border-radius:11px}
@@ -52,7 +52,10 @@
 .xmail .xm-good{color:#04745c;background:#e6f8f0}
 .xmail .xm-warn{color:#914308;background:#fff3d9}
 .xmail .btn:disabled,.xmail button:disabled{opacity:.55;cursor:default;box-shadow:none;transform:none}
-.xmail #xm-test input{flex:1 1 240px;max-width:490px;margin:0}
+.xmail #xm-test{align-items:flex-end;scroll-margin-top:110px}
+.xmail #xm-test label{flex:1 1 195px;max-width:250px}
+.xmail #xm-test label:last-of-type{flex:2 1 245px;max-width:460px}
+.xmail #xm-test .form-control,.xmail #xm-test button{min-height:43px}
 .xmail #xm-dirty{color:#97530d}
 .xmail .xm-fields{gap:7px;margin-top:8px}
 .xmail .xm-fields button{color:#1c56b1;background:#f0f6ff;cursor:pointer;border:1px solid #d8e8ff;padding:6px 10px;border-radius:7px;font-size:13px}
@@ -105,9 +108,14 @@
     .xmail .table td::before{content:attr(data-label);color:var(--gray-500)}
     .xmail .table .xm-pill{justify-self:start}
 }
+@media(max-width:680px){
+    .xmail .xm-tabs{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;background:#e9eef6;padding:4px;border:0;border-radius:12px;margin-bottom:14px}
+    .xmail .xm-tabs a{grid-column:span 3;font-size:13px;min-height:38px;padding:4px 0;border:0;border-radius:8px}
+    .xmail .xm-tabs a:nth-child(n+5){grid-column:span 4}
+    .xmail .xm-tabs a[aria-current]{background:white;box-shadow:0 1px 4px #2f476d1c}
+    .xmail #xm-test label,.xmail #xm-test label:last-of-type,.xmail #xm-test button{flex:1 1 100%;max-width:none}
+}
 @media(max-width:600px){
-    .xmail .xm-tabs{gap:4px;justify-content:space-between}
-    .xmail .xm-tabs a{font-size:13px;padding:5px 0 10px}
     .xmail .xm-counts{gap:7px}
     .xmail .xm-counts>div{padding:9px 7px;text-align:center}
     .xmail .xm-counts span{font-size:12px}

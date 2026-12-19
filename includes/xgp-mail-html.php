@@ -56,7 +56,7 @@ function xgpUpdateMailButton(): string {
 }
 
 function xgpMailLink(string $src,string $token,array $vars):string {
-    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}','{{activate_url}}','{{update_url}}'],true)
+    if ($token==='{{url}}' && in_array($src,['{{apps_url}}','{{buy_url}}','{{claim_url}}','{{docs_url}}','{{activate_url}}','{{update_url}}','{{subscriptions_url}}'],true)
         && isset($vars[$src])) $token=$src;
     $dynamic=$src===$token;
     $url=$dynamic?$vars[$token]:$src;
@@ -80,8 +80,10 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
         LIBXML_NONET|LIBXML_NOERROR|LIBXML_NOWARNING);
     $root=$dom->getElementsByTagName('body')->item(0);
     if (!$ok||!$root) throw new InvalidArgumentException('无法解析 HTML 正文。');
+    $otp=isset($vars['{{code}}']);
+    $digest=isset($vars['{{subscriptions_url}}']);
     $plain=''; $nodes=0; $home=false; $hasCard=false;
-    $walk=static function(DOMNode $node,int $depth) use (&$walk,&$plain,&$nodes,&$home,&$hasCard,$vars):string {
+    $walk=static function(DOMNode $node,int $depth) use (&$walk,&$plain,&$nodes,&$home,&$hasCard,$vars,$otp,$digest):string {
         if (++$nodes>1500||$depth>32) throw new InvalidArgumentException('模板过于复杂，请减少标签或嵌套。');
         if ($node->nodeType===XML_TEXT_NODE) {
             $text=$node->nodeValue;
@@ -95,24 +97,35 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
             'strong','small','b','i','em','u','hr','ol','ul','li','blockquote','code','pre','center'];
         if (!($node instanceof DOMElement)||!in_array($tag,$allowed,true))
             throw new InvalidArgumentException('邮件不支持此 HTML 标签：'.$tag);
+        if ($otp && $tag==='a') throw new InvalidArgumentException('验证码邮件不支持链接。');
+        if (($otp || $digest) && $tag==='img' && $node->getAttribute('src')!=='{{logo}}')
+            throw new InvalidArgumentException('请使用 {{logo}} 显示站点图标。');
+        if ($digest && $tag==='a' && $node->getAttribute('href')!=='{{subscriptions_url}}')
+            throw new InvalidArgumentException('异常简报只允许链接到 {{subscriptions_url}}。');
         $out='<'.$tag;
         $link='';
         foreach ($node->attributes as $attr) {
             $key=$attr->name;
             $v=trim($attr->value);
+            if ($otp && str_contains($v,'{{code}}')) throw new InvalidArgumentException('验证码只能用于正文文字。');
             if ($key==='style') $v=xgpMailStyle($v);
             elseif ($key==='href' && $tag==='a') {
+                if ($digest && $vars['{{subscriptions_url}}']==='') continue;
                 $link=$v=xgpMailLink($v,'{{url}}',$vars);
                 $destination = isset($vars['{{update_url}}']) ? $link===$vars['{{update_url}}']
-                    : ($link===$vars['{{url}}'] || $link===($vars['{{activate_url}}']??null));
+                    : ($digest || $link===$vars['{{url}}'] || $link===($vars['{{activate_url}}']??null));
                 if ($destination && trim($node->textContent)!=='') $home=true;
-            } elseif ($key==='src' && $tag==='img') $v=xgpMailLink($v,'{{logo}}',$vars);
+            } elseif ($key==='src' && $tag==='img') {
+                if (($otp || $digest) && $vars['{{logo}}']==='') continue;
+                $v=xgpMailLink($v,'{{logo}}',$vars);
+            }
             elseif ($key==='alt' && $tag==='img' && !str_contains(str_replace('{{site}}','',$v),'{{'))
                 $v=str_replace('{{site}}',$vars['{{site}}'],$v);
             elseif (!match ($key) {
                 'width','height'=>(bool)preg_match('/^\d{1,4}%?$/D',$v),
                 'cellpadding','cellspacing','border','colspan','rowspan'=>(bool)preg_match('/^\d{1,3}$/D',$v),
                 'role'=>$v==='presentation',
+                'dir'=>$otp && $tag==='strong' && $v==='ltr',
                 'bgcolor'=>(bool)preg_match('/^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/iD',$v),
                 'align'=>in_array($v,['left','center','right'],true),
                 'valign'=>in_array($v,['top','middle','bottom'],true),
@@ -120,7 +133,9 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
             }) throw new InvalidArgumentException('邮件不支持此属性或属性值：'.$key);
             $out.=' '.$key.'="'.xgpMailEscape($v).'"';
         }
+        if (($otp || $digest) && $tag==='img' && $vars['{{logo}}']==='') return '';
         if ($tag==='a') {
+            if ($digest && $vars['{{subscriptions_url}}']==='') return '';
             if ($link==='') throw new InvalidArgumentException('请为链接填写 href，例如 href="{{url}}"。');
             $out.=' target="_blank" rel="noopener noreferrer"';
         }
@@ -138,9 +153,14 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
     foreach ($root->childNodes as $child) $fragment.=$walk($child,1);
     if (!$notice&&!$hasCard) throw new InvalidArgumentException('请在正文的可见文字中保留 {{card}}。');
     if (trim($plain)==='') throw new InvalidArgumentException('请填写邮件正文。');
-    if (!$home) {
+    if ($digest && !$home && $vars['{{subscriptions_url}}']==='') {
+        $txt='请登录后台，进入「订阅源管理」查看详情。';
+        $fragment.='<p>'.$txt.'</p>';
+        $plain.="\n".$txt;
+    } elseif (!$home && !$otp) {
         $extra=new DOMDocument();
         $button=xgpMailHomeButton($notice);
+        if ($digest) $button=xgpMailDigestButton('{{subscriptions_url}}','查看订阅源');
         if (isset($vars['{{activate_url}}'])) $button=str_replace('{{url}}','{{activate_url}}',$button);
         if (isset($vars['{{update_url}}'])) $button=xgpUpdateMailButton();
         $extra->loadHTML('<html><head><meta charset="utf-8"></head><body>'.$button.'</body></html>',LIBXML_NONET);
