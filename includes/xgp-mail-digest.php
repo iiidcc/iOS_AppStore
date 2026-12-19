@@ -2,8 +2,40 @@
 declare(strict_types=1);
 require_once __DIR__.'/xgp-mail-html.php';
 
+function xgpMailDigestDestination(string $base,bool $issues): string
+{
+    $authority = xgpSiteAuthority($base);
+    if (!str_starts_with($base,'https://') || $authority === '' || !filter_var($base,FILTER_VALIDATE_URL)) return '';
+    return 'https://'.$authority.'/admin/subscriptions.php'.($issues?'?tab=issues':'');
+}
+
+function xgpMailDigestButton(string $href,string $action): string
+{
+    return <<<HTML
+        <table role="presentation" border="0" width="100%" cellspacing="0" cellpadding="0" style="width:100%;margin:20px 0 0;">
+          <tr><td align="center" bgcolor="#414dca" style="background-color:#414dca;border-radius:10px;">
+            <a href="{$href}" style="display:block;padding:13px 12px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;line-height:22px;">{$action} &nbsp;→</a>
+          </td></tr>
+        </table>
+HTML;
+}
+
 /** Administrator-only summary. No feed names, addresses or diagnostic payloads. */
 function xgpMailDigest(array $brand, array $stats): array
+{
+    // Existing schedulers (including customized installations) call this two-argument entry point.
+    // Keep the standalone formatter usable without the application or a database.
+    if (class_exists('Database', false) && function_exists('xgpSystemMailDigest')) {
+        try {
+            return xgpSystemMailDigest(Database::getInstance(), $stats);
+        } catch (Throwable $e) {
+            // A missing template must not suppress the alert. No SMTP call has occurred yet.
+        }
+    }
+    return xgpDefaultMailDigest($brand, $stats);
+}
+
+function xgpDefaultMailDigest(array $brand, array $stats): array
 {
     $name = trim((string)preg_replace('/[\p{Cc}\x{2028}\x{2029}]+/u', ' ', (string)($brand['site'] ?? '')));
     $site = preg_match('/\A.{1,60}/us', $name, $m) ? trim($m[0]) : '软件源';
@@ -22,23 +54,9 @@ function xgpMailDigest(array $brand, array $stats): array
     }
 
     // Build the link solely from the configured site root, never from a feed or a request.
-    $base = (string)($brand['url'] ?? '');
-    $authority = xgpSiteAuthority($base);
-    $root = str_starts_with($base, 'https://') && $authority !== '' && filter_var($base, FILTER_VALIDATE_URL)
-        ? 'https://'.$authority.'/admin/subscriptions.php' : '';
-    $button = '';
     $action = $alerts || $hidden ? '查看异常应用' : '查看订阅源';
-    $destination = $root === '' ? '' : $root . ($alerts || $hidden ? '?tab=issues' : '');
-    if ($destination !== '') {
-        $href = xgpMailEscape($destination);
-        $button = <<<HTML
-        <table role="presentation" border="0" width="100%" cellspacing="0" cellpadding="0" style="width:100%;margin:20px 0 0;">
-          <tr><td align="center" bgcolor="#414dca" style="background-color:#414dca;border-radius:10px;">
-            <a href="{$href}" style="display:block;padding:13px 12px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;line-height:22px;">{$action} &nbsp;→</a>
-          </td></tr>
-        </table>
-HTML;
-    }
+    $destination = xgpMailDigestDestination((string)($brand['url'] ?? ''),$alerts || $hidden);
+    $button = $destination === '' ? '' : xgpMailDigestButton(xgpMailEscape($destination),$action);
     $tips = [];
     if ($failed) $tips[] = '先在「订阅源列表」查看最近同步提示，核对上游地址和同步结果。';
     if ($alerts) $tips[] = '在「异常应用」查看具体原因，核对当前来源和可用的备用来源。';
@@ -54,10 +72,29 @@ HTML;
         . "建议处理\n" . implode("\n", $tips) . "\n\n"
         . ($destination !== '' ? "{$action}：{$destination}" : '请登录后台，进入「订阅源管理」查看详情。')
         . "\n\n" . $footer;
+    $preheader = "同步异常源 {$failed} 个，需关注应用 {$alerts} 个，自动下架 {$hidden} 个。";
+    $help = $button === '' ? '<p style="margin:16px 0 0;color:#4455b7;font-size:14px;line-height:23px;">请登录后台，进入「订阅源管理」查看详情。</p>' : $button;
+    $panel = xgpMailDigestPanel($brandName,$logoCell,$stamp,[$failed,$alerts,$hidden],$guide,$help,$footer);
+    $html = <<<HTML
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{$title}</title></head>
+<body style="margin:0;padding:0;background-color:#f2f5fb;">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{$preheader}</div>
+{$panel}
+</body></html>
+HTML;
+    return compact('subject','body','html');
+}
+
+// Shared by the original fixed digest and the editable classic preset.
+function xgpMailDigestPanel(string $brandName,string $logoCell,string $stamp,array $counts,string $guide,string $help,string $footer): string
+{
+    [$failed,$alerts,$hidden]=$counts;
+    $title='订阅源同步异常简报';
     $metrics = '';
     foreach ([['同步异常源',$failed,'#ae4d0b'],['需关注应用',$alerts,'#3544b3'],['自动下架',$hidden,'#b23847']] as $i => [$label,$n,$color]) {
         if (!$n) $color = '#65728a';
-        $font = strlen((string)$n) > 5 ? 16 : 25;
+        $font = is_int($n) && strlen((string)$n) > 5 ? 16 : 25;
         $line = $i ? 'border-left:1px solid #dde4f2;' : '';
         $metrics .= <<<HTML
           <td width="33%" valign="top" align="center" style="padding:0 2px;{$line}">
@@ -66,13 +103,7 @@ HTML;
           </td>
 HTML;
     }
-    $preheader = "同步异常源 {$failed} 个，需关注应用 {$alerts} 个，自动下架 {$hidden} 个。";
-    $help = $button === '' ? '<p style="margin:16px 0 0;color:#4455b7;font-size:14px;line-height:23px;">请登录后台，进入「订阅源管理」查看详情。</p>' : $button;
-    $html = <<<HTML
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{$title}</title></head>
-<body style="margin:0;padding:0;background-color:#f2f5fb;">
-<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{$preheader}</div>
+    return <<<HTML
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f2f5fb" style="width:100%;table-layout:fixed;background-color:#f2f5fb;font-family:Arial,'PingFang SC','Microsoft YaHei',sans-serif;">
 <tr><td align="center" style="padding:22px 10px;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:580px;table-layout:fixed;background-color:#ffffff;border-radius:16px;">
@@ -100,7 +131,5 @@ HTML;
   </table>
 </td></tr>
 </table>
-</body></html>
 HTML;
-    return compact('subject','body','html');
 }

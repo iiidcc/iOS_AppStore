@@ -12,30 +12,36 @@ require_once __DIR__ . '/../includes/xgp-mail.php';
 require_once __DIR__ . '/../includes/xgp-mail-layout.php';
 require_once __DIR__ . '/../includes/xgp-mail-editor.php';
 require_once __DIR__ . '/../includes/xgp-mail-otp.php';
+require_once __DIR__ . '/../includes/xgp-mail-system.php';
 
 $db = Database::getInstance();
-$tabs = ['settings'=>'发件设置','template'=>'卡密模板','broadcast'=>'群发通知','queue'=>'发信队列','update'=>'更新通知'];
+$tabs = ['settings'=>'发件设置','template'=>'卡密模板','broadcast'=>'群发通知','queue'=>'发信队列',
+    'otp'=>'验证码','digest'=>'异常简报','update'=>'更新通知'];
+$testKinds = ['paid'=>'购买卡密','claim'=>'领取卡密','grant'=>'手动发卡','notice'=>'群发通知',
+    'otp'=>'邮箱验证码','digest'=>'订阅源同步异常简报','update'=>'站长更新通知'];
 $states = ['queued'=>'待投递','sending'=>'投递中','sent'=>'已提交','failed'=>'失败','uncertain'=>'结果待核实','skipped'=>'已跳过'];
 $h = static fn($v): string => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $read = static fn(array $src, string $key): string => is_string($src[$key] ?? null) ? $src[$key] : '';
 $tab = $read($_GET, 'tab');
 if (!isset($tabs[$tab])) $tab = 'settings';
+$testDefault = $read($_GET,'test_scope');
+if (!isset($testKinds[$testDefault])) $testDefault='paid';
 $action = $read($_POST,'action');
 $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
-$update = $tab === 'update';
-if ($update) require_once __DIR__.'/../includes/xgp-update-mail.php';
-$editor = in_array($tab,['template','broadcast','update'],true);
+$system = in_array($tab,['otp','digest','update'],true);
+$editor = $system || $tab==='template' || $tab==='broadcast';
 $notice = $tab==='broadcast';
 $scope = $tab==='template' ? $read($_GET,'type') : '';
 if (!in_array($scope,['claim','grant'],true)) $scope='';
-if ($update) $scope='update';
+if ($system) $scope=$tab;
 $claim = $scope==='claim';
 $grant = $scope==='grant';
-$templateName = match ($scope) {'update'=>'更新通知','grant'=>'手动发卡', 'claim'=>'领取卡密', default=>'购买卡密'};
+$testId = $scope ?: ($notice?'notice':'paid');
+$templateName = $testKinds[$testId];
 $restoreSlot='xgp_mail_restore_'.($scope?:$tab);
 $previewCopy=static function(string $subject,string $body,string $format) use ($notice,$scope,$db): array {
     return match ($scope) {
-        'update'=>xgpUpdateMailPreview($db,$subject,$body,$format),
+        'update','digest','otp'=>xgpSystemMailPreview($db,$scope,$subject,$body,$format),
         'grant'=>xgpGrantTemplatePreview($db,$subject,$body,$format),
         'claim'=>xgpClaimTemplatePreview($db,$subject,$body,$format),
         default=>xgpMailPreview($subject,$body,$notice,$format,$db),
@@ -62,7 +68,7 @@ try {
     if ($isPost && !validateCsrfToken($read($_POST, 'csrf_token'))) {
         throw new InvalidArgumentException('表单已失效，请刷新页面后重试。');
     }
-    if ($isPost && ($tab==='template' || $update) && $scope!==$read($_POST,'template_scope')) {
+    if ($isPost && $editor && $scope!==$read($_POST,'template_scope')) {
         throw new InvalidArgumentException('模板类型已变化，请刷新后重试。');
     }
     if ($isPost && $action==='render' && $editor) {
@@ -70,7 +76,7 @@ try {
         if (!empty($sample['html'])) $sample['html']=xgpMailPreviewDocument($sample['html']);
         $reply(['ok'=>true]+$sample);
     }
-    if (!$update) {
+    if (!$system) {
         xgpPayEnsure($db);
         xgpMailEnsure($db);
         xgpMailMaintenance($db);
@@ -78,9 +84,9 @@ try {
     $cfg = xgpMailConfig($db);
     if ($editor) {
         if ($scope==='') xgpMailEditorEnsure($db);
-        $presets=$update ? ['site'=>xgpUpdateMailPreset()] : xgpMailPresets($notice,$claim,$grant);
-        if ($update) {
-            $activeId='site';
+        $presets=$system ? xgpSystemMailPresets($scope) : xgpMailPresets($notice,$claim,$grant);
+        if ($system) {
+            $activeId=xgpSystemMailCurrent($db,$scope);
         } elseif ($grant) {
             $activeId=xgpGrantTemplateCurrent($db);
         } elseif ($claim) {
@@ -96,6 +102,7 @@ try {
             $preset=array_key_first($presets);
         }
         $target.='&preset='.rawurlencode($preset);
+        if ($system) $restoreSlot.='_'.$preset;
     }
     if ($isPost) {
         $message = '';
@@ -121,8 +128,10 @@ try {
             unset($in);
             $message = $read($_POST,'enabled') === '1' ? '发件设置已保存，已开启邮箱验证与购买发卡邮件。领取通知沿用独立开关设置。' : '发件设置已保存。邮箱验证未开启，站内正式下单、活动领卡和手动发卡已暂停。';
         } elseif ($tab === 'settings' && $action === 'test') {
-            xgpMailTest($db, trim($read($_POST,'recipient')));
-            $message = '测试邮件已提交给发件服务器，请检查收件箱。';
+            $testScope = $_POST['test_scope'] ?? 'paid';
+            if (!is_string($testScope) || !isset($testKinds[$testScope])) throw new InvalidArgumentException('请选择要试发的邮件模板。');
+            xgpMailTest($db, trim($read($_POST,'recipient')), $testScope);
+            $message = '「'.$testKinds[$testScope].'」测试邮件已提交给发件服务器，请检查收件箱。';
         } elseif ($claim && $action==='save-claim-setting') {
             $auto=$read($_POST,'enabled')==='1';
             xgpClaimTemplateWrite($db,['auto'=>['enabled'=>$auto]]);
@@ -131,11 +140,12 @@ try {
             $reset=$action==='reset-template';
             if ($reset && $read($_POST,'reset_confirm')!=='1') throw new InvalidArgumentException('请先确认恢复默认模板。');
             $copy=$reset?xgpMailEditorDefaults($presets[$preset]):compact('subject','body','format');
-            if ($update) xgpUpdateMailSave($db,$copy);
+            if ($system) xgpSystemMailSave($db,$scope,$preset,$copy);
             elseif ($grant) xgpGrantTemplateSave($db,$preset,$copy);
             elseif ($claim) xgpClaimTemplateSave($db,$preset,$copy);
             else xgpMailEditorSave($db,$notice,$preset,$copy);
             if ($notice) unset($_SESSION['xgp_mail_notice']);
+            unset($_SESSION[$restoreSlot]);
             $message='「'.$presets[$preset]['label'].'」'.($reset?'已恢复默认':'已保存').
                 ($notice?'，未发送通知。':'，已用于'.$templateName.'邮件。');
         } elseif ($editor && $action==='preview') {
@@ -195,7 +205,7 @@ try {
             [$subject,$body,$format,$alternate]=$restore;
         } else {
             $copy=match ($scope) {
-                'update'=>xgpUpdateMailLoad($db),
+                'update','digest','otp'=>xgpSystemMailLoad($db,$scope,$preset),
                 'grant'=>xgpGrantTemplateLoad($db,$preset,$source),
                 'claim'=>xgpClaimTemplateLoad($db,$preset,$source),
                 default=>$resume?$draft:xgpMailEditorLoad($db,$notice,$preset,$cfg,$source),
@@ -205,6 +215,15 @@ try {
         }
         $invalid=$restore && empty($restore[5]);
         if (!$invalid) $preview=$previewCopy($subject,$body,$format);
+    }
+    if ($tab === 'settings') {
+        // Preview failures must not hide SMTP settings or prevent editing the template.
+        try {
+            $otp=xgpMailTestPreview($db,'otp');
+            if (!empty($otp['html'])) $otp['html']=xgpMailPreviewDocument($otp['html']);
+        } catch (Throwable $e) {
+            $otp=null;
+        }
     }
     if ($tab === 'queue') {
             $stats = xgpMailStats($db,false);
@@ -266,21 +285,36 @@ renderHeader('邮件中心','mail');
 <section class="xm-card">
     <div class="xm-block">
         <h3>发送测试邮件</h3>
-        <p>使用已保存的发件设置，单独发送一封测试邮件，不创建订单。</p>
+        <p>使用已保存的发件设置和所选类型当前使用的排版，仅向下方邮箱发送一封示例邮件。不会下单、发卡、签发验证码或群发。</p>
         <form method="post" class="xm-row xm-top" id="xm-test" autocomplete="off">
             <?= csrfField() ?><input type="hidden" name="action" value="test">
-            <input class="form-control" type="email" name="recipient" aria-label="测试收件邮箱" placeholder="输入测试收件邮箱" required>
+            <label>试发模板
+                <select class="form-control" name="test_scope" required>
+                    <?php foreach ($testKinds as $key=>$label): ?>
+                    <option value="<?= $h($key) ?>"<?= $key===$testDefault?' selected':'' ?>><?= $h($label) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+            <label>测试收件邮箱
+                <input class="form-control" type="email" name="recipient" placeholder="输入测试收件邮箱" required>
+            </label>
             <button type="submit" class="btn btn-secondary"<?= !$ready ? ' disabled' : '' ?>>发送测试邮件</button>
         </form>
     </div>
 </section>
 <details class="xm-card xm-block xm-otp">
     <summary>查看验证码邮件示例</summary>
-    <?php $otp=xgpMailOtp(xgpMailBrand($db),'246810'); ?>
+    <p class="xm-top">以下为当前使用的验证码模板，示例验证码无效。<a href="mail.php?tab=otp">编辑验证码模板 →</a></p>
+    <?php if ($otp): ?>
     <div class="xm-preview">
         <strong><?= $h($otp['subject']) ?></strong>
-        <iframe title="验证码邮件示例" loading="lazy" sandbox="" referrerpolicy="no-referrer" srcdoc="<?= $h(xgpMailPreviewDocument($otp['html'])) ?>"></iframe>
+        <?php if (!empty($otp['html'])): ?>
+            <iframe title="验证码邮件示例" loading="lazy" sandbox="" referrerpolicy="no-referrer" srcdoc="<?= $h($otp['html']) ?>"></iframe>
+        <?php else: ?>
+            <div><?= $h($otp['body']) ?></div>
+        <?php endif; ?>
     </div>
+    <?php else: ?><p>暂时无法显示示例，请在验证码模板中检查设置。</p><?php endif; ?>
 </details>
 <?php elseif ($editor): ?>
 <?php
@@ -288,9 +322,16 @@ renderHeader('邮件中心','mail');
     $fields = ['site'=>'站点名称','email'=>'收件邮箱','email_name'=>'邮箱前缀','url'=>'站点网址','logo'=>'Logo 地址'];
     if ($grant) $fields += ['plan'=>'套餐名称','term'=>'授权时长','card'=>'卡密','issued_at'=>'发放时间','activate_url'=>'激活地址'];
     elseif ($claim) $fields += ['activity'=>'领取活动','type'=>'卡密类型','term'=>'授权时长','card'=>'卡密','device'=>'领取设备（脱敏）','claimed_at'=>'领取时间','activate_url'=>'激活地址'];
-    elseif ($update) $fields = xgpUpdateMailFields();
+    elseif ($system) $fields = xgpSystemMailFields($scope);
     elseif (!$notice) $fields += ['plan'=>'套餐名称','order_no'=>'订单号','amount'=>'支付金额','days'=>'授权时长','card'=>'卡密','paid_at'=>'支付时间'];
-    if (!$update) $fields+=['apps_url'=>'应用中心','docs_url'=>'帮助文档','claim_url'=>'领取卡密页','buy_url'=>'购买页','date'=>'当前日期','weekday'=>'星期','time'=>'当前时间','year'=>'年份'];
+    if (!$system) $fields+=['apps_url'=>'应用中心','docs_url'=>'帮助文档','claim_url'=>'领取卡密页','buy_url'=>'购买页','date'=>'当前日期','weekday'=>'星期','time'=>'当前时间','year'=>'年份'];
+    $button = match ($scope) {
+        'otp'=>'',
+        'digest'=>str_replace(['{{url}}','访问站点首页'],['{{subscriptions_url}}','查看订阅源'],xgpMailHomeButton(true)),
+        'update'=>xgpUpdateMailButton(),
+        'claim','grant'=>str_replace('{{url}}','{{activate_url}}',xgpMailHomeButton()),
+        default=>xgpMailHomeButton($notice),
+    };
     $review = $notice && $confirm && $draft;
     $displayPreview = static function(array $rendered) use ($h): void { ?>
         <div class="xm-preview">
@@ -306,11 +347,19 @@ renderHeader('邮件中心','mail');
 <?php if ($notice): ?>
 <?php if (!$enabled || !$ready): ?><p class="xm-callout">可编辑、保存和预览模板。群发前请<a href="mail.php">开启发件服务</a>。</p><?php endif; ?>
 <?php if ($confirm && !$draft): ?><p class="xm-callout">上一次预览已失效，请重新填写并预览。</p><?php endif; ?>
-<?php elseif ($update): ?>
+<?php elseif ($system): ?>
 <section class="xm-card xm-block">
+    <?php if ($scope==='otp'): ?>
+    <div class="xm-row xm-between"><h3>邮箱验证码</h3><a href="mail.php?tab=settings&amp;test_scope=otp#xm-test">试发使用中的模板 →</a></div>
+    <p>用于购买、领取和查单时的邮箱验证。预览和试发仅使用示例验证码，不能用于验证。</p>
+    <?php elseif ($scope==='digest'): ?>
+    <div class="xm-row xm-between"><h3>订阅源同步异常简报</h3><a href="subscriptions.php?tab=multi">设置管理员通知邮箱 →</a></div>
+    <p>定时同步发现异常时发送给指定管理员，24 小时内最多一次。保存模板不会触发检测或发送邮件。</p>
+    <?php else: ?>
     <div class="xm-row xm-between"><h3>站长更新通知</h3><a href="updates.php">设置通知开关和站长邮箱 →</a></div>
     <p>开启通知后，发现通过签名验证的新版本时仅发送给站长，不会群发给用户。保存模板不会开启通知或发送邮件。</p>
-    <?php if (!$enabled || !$ready): ?><p>可先编辑和预览模板。发送通知前请<a href="mail.php?tab=settings">配置并开启发件服务</a>。</p><?php endif; ?>
+    <?php endif; ?>
+    <?php if (!$enabled || !$ready): ?><p>可先编辑和预览模板。发信前请<a href="mail.php?tab=settings">配置并开启发件服务</a>。</p><?php endif; ?>
 </section>
 <?php else: ?>
 <nav class="xm-kinds" aria-label="卡密邮件类型">
@@ -369,7 +418,7 @@ renderHeader('邮件中心','mail');
 <?php else: ?>
 <div class="xm-grid xm-template">
 <section class="xm-card">
-    <form method="post" class="xm-block" id="xm-editor" action="<?= $h($target) ?>" data-unsaved="<?= (int)$unsaved ?>">
+    <form method="post" class="xm-block" id="xm-editor" action="<?= $h($target) ?>" data-unsaved="<?= (int)$unsaved ?>" data-template-name="<?= $h($templateName) ?>">
         <?= csrfField() ?>
         <?php if ($scope!==''): ?><input type="hidden" name="template_scope" value="<?= $h($scope) ?>"><?php endif; ?>
         <div class="xm-row xm-between">
@@ -377,7 +426,7 @@ renderHeader('邮件中心','mail');
             <button class="xm-reset" type="button" id="xm-reset">恢复默认</button>
         </div>
         <input type="hidden" name="reset_confirm" value="">
-        <label class="xm-top"<?= $update?' hidden':'' ?>>选择排版
+        <label class="xm-top">选择排版
             <select name="preset" id="xm-preset" class="form-control">
                 <?php foreach ($presets as $key=>$layout): ?>
                 <option value="<?= $h($key) ?>"<?= $key===$preset?' selected':'' ?>><?= $h($layout['label']) ?><?= !$notice && $key===$activeId?' · 使用中':'' ?></option>
@@ -386,11 +435,16 @@ renderHeader('邮件中心','mail');
         </label>
         <?php if ($notice): ?>
             <p>每套排版单独保存，保存不会群发。正式付款邮箱、已验证的活动领卡邮箱和已验证的手动发卡邮箱合并去重，每批每个邮箱只发一封。</p>
-        <?php elseif ($update): ?>
+        <?php elseif ($scope==='otp'): ?>
+            <p>在正文可见文字中保留一个 {{code}}。请勿放入主题或 HTML 属性，验证码邮件不支持链接。</p>
+        <?php elseif ($scope==='digest'): ?>
+            <p>正文中请保留 {{failed}}、{{alerts}} 和 {{hidden}}，分别表示异常源、需关注应用和自动下架应用的数量。</p>
+        <?php elseif ($scope==='update'): ?>
             <p>建议保留 {{version}} 和 {{note}}。更新说明仅可用于正文，系统更新链接指向本站后台。</p>
         <?php else: ?>
             <p>仅用于<?= $templateName ?>通知和补发。请在正文中保留 {{card}}，不要放入主题。</p>
         <?php endif; ?>
+        <?php if ($system): ?><p>每套排版独立保存。切换只看预览，点击「保存并使用」才会生效。</p><?php endif; ?>
         <label class="xm-top">邮件主题<input type="text" name="subject" class="form-control" value="<?= $h($subject) ?>" placeholder="输入邮件主题" maxlength="160" required></label>
         <div class="xm-row xm-between xm-top">
             <label for="xm-body">邮件正文</label>
@@ -403,13 +457,13 @@ renderHeader('邮件中心','mail');
         <div id="xm-tools" class="xm-row" hidden>
             <button id="xm-brand" type="button">载入品牌模板</button>
             <button id="xm-undo" type="button" hidden>撤销载入</button>
-            <button id="xm-home" type="button">首页按钮</button>
+            <?php if ($button!==''): ?><button id="xm-home" type="button">插入入口</button><?php endif; ?>
         </div>
         <textarea class="form-control" name="body" id="xm-body" rows="11" maxlength="30000" spellcheck="false" placeholder="输入邮件正文" required><?= $h($body) ?></textarea>
         <textarea hidden name="alternate" id="xm-alternate"><?= $h($alternate) ?></textarea>
         <textarea hidden disabled id="xm-source"><?= $h($source['body']) ?></textarea>
         <?php if ($notice): ?><textarea hidden disabled id="xm-wrap"><?= $h($preset==='site'?xgpMailSiteNotice(true):xgpMailLayout(true,true)) ?></textarea><?php endif; ?>
-        <textarea hidden disabled id="xm-button"><?= $h($update?xgpUpdateMailButton():($scope!==''?str_replace('{{url}}','{{activate_url}}',xgpMailHomeButton()):xgpMailHomeButton($notice))) ?></textarea>
+        <?php if ($button!==''): ?><textarea hidden disabled id="xm-button"><?= $h($button) ?></textarea><?php endif; ?>
         <p id="xm-mode-hint" role="status">切换格式可保留两份草稿，仅提交当前格式。</p>
         <div class="xm-row xm-between xm-top"><b>插入动态字段</b><small id="xm-focus">插入至正文</small></div>
         <div class="xm-fields">
@@ -431,7 +485,7 @@ renderHeader('邮件中心','mail');
 <section class="xm-card xm-preview-card">
     <div class="xm-block">
         <div class="xm-row xm-between"><h3>邮件预览</h3><span class="xm-pill" id="xm-preview-label" role="status"><?= $unsaved ? '未保存' : '示例数据' ?></span></div>
-        <p>按当前内容自动预览，不发送邮件。</p>
+        <p>按当前内容自动预览，不发送邮件。<?php if ($scope!=='otp'): ?><a href="mail.php?tab=settings&amp;test_scope=<?= $h($testId) ?>#xm-test">试发使用中的模板 →</a><?php endif; ?></p>
         <p class="xm-callout xm-top" id="xm-preview-error" role="alert"<?= !$invalid?' hidden':'' ?>><?= $invalid?'已保留编辑内容，修正后请重新预览。':'' ?></p>
         <div class="xm-preview" id="xm-live"<?= $invalid?' hidden':'' ?>>
             <strong id="xm-title"><?= $h($preview['subject']??'') ?></strong>
@@ -501,5 +555,5 @@ renderHeader('邮件中心','mail');
 </section>
 <?php endif; ?>
 </div>
-<script src="assets/js/mail.js?v=7"></script>
+<script src="assets/js/mail.js?v=8"></script>
 <?php renderFooter(); ?>

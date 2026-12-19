@@ -5,8 +5,16 @@ require_once __DIR__.'/xgp-mail-layout.php';
 
 // Mirror the application's header, shortcut colors and action buttons in
 // self-contained email HTML. No site CSS, JavaScript or remote fonts needed.
-function xgpMailSiteFrame(string $badge,string $content,string $action,string $url): string
+function xgpMailSiteFrame(string $badge,string $content,string $action,string $url,bool $showRecipient=true): string
 {
+    $recipient=$showRecipient?' &nbsp;·&nbsp; 发送至 {{email}}':'';
+    $button=$action===''?'':<<<HTML
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;">
+            <tr><td align="center" bgcolor="#253c43" style="background-color:#253c43;border-radius:24px;">
+              <a href="$url" style="display:block;padding:12px;color:#ffffff;text-decoration:none;font-size:15px;line-height:22px;font-weight:700;">$action &nbsp;→</a>
+            </td></tr>
+          </table>
+HTML;
     return <<<HTML
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f4f5f7" style="width:100%;table-layout:fixed;background-color:#f4f5f7;font-family:Arial,Microsoft YaHei,sans-serif;color:#1f2933;">
   <tr><td align="center" style="padding:18px 10px 20px;">
@@ -22,14 +30,10 @@ function xgpMailSiteFrame(string $badge,string $content,string $action,string $u
       <tr>
         <td align="left" bgcolor="#ffffff" style="padding:22px 18px;background-color:#ffffff;border:1px solid #e7eaf0;border-radius:24px;font-size:15px;line-height:25px;color:#475362;word-break:break-word;overflow-wrap:anywhere;">
 $content
-          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;">
-            <tr><td align="center" bgcolor="#253c43" style="background-color:#253c43;border-radius:24px;">
-              <a href="$url" style="display:block;padding:12px;color:#ffffff;text-decoration:none;font-size:15px;line-height:22px;font-weight:700;">$action &nbsp;→</a>
-            </td></tr>
-          </table>
+$button
         </td>
       </tr>
-      <tr><td align="center" style="padding:16px 10px 0;font-size:12px;line-height:19px;color:#606b7a;word-break:break-all;">© {{year}} {{site}} &nbsp;·&nbsp; 发送至 {{email}}</td></tr>
+      <tr><td align="center" style="padding:16px 10px 0;font-size:12px;line-height:19px;color:#606b7a;word-break:break-all;">© {{year}} {{site}}$recipient</td></tr>
     </table>
   </td></tr>
 </table>

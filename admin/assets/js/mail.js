@@ -39,12 +39,13 @@
         const editorUrl = new URL(editor.getAttribute('action'),document.baseURI);
         let dirty = editor.dataset.unsaved === '1', timer, active, seq = 0;
         const autoForm = $('claim-settings'), auto = autoForm?.elements.enabled;
-        const grant = editor.elements.template_scope?.value === 'grant';
-        const update = editor.elements.template_scope?.value === 'update';
+        const scope = editor.elements.template_scope?.value;
+        const grant = scope === 'grant', update = scope === 'update', digest = scope === 'digest';
+        const home = $('home');
         const activation = grant || !!autoForm;
         const switchDirty = () => auto && auto.checked !== auto.defaultChecked;
         const discard = () => window.confirm('还有未保存的修改，确定放弃并继续？');
-        for (const link of document.querySelectorAll('.xm-kinds a')) {
+        for (const link of document.querySelectorAll('.xmail a[href]')) {
             link.addEventListener('click', e => {
                 if ((dirty || switchDirty()) && !discard()) e.preventDefault();
             });
@@ -64,8 +65,7 @@
         });
         $('reset').onclick = () => {
             const item = preset.selectedOptions[0].textContent.split(' · 使用中')[0];
-            const scope = update ? '站长更新通知' : (grant ? '手动发卡' : (autoForm ? '领取卡密' : '购买卡密'));
-            const note = $('wrap') ? '不会群发通知。' : '恢复后仅用于' + scope + '邮件。';
+            const note = $('wrap') ? '不会群发通知。' : '恢复后会立即用于' + editor.dataset.templateName + '邮件。';
             if (!window.confirm('恢复「' + item + '」的默认主题和正文？这会覆盖这套排版的修改。' + note)) return;
             editor.elements.reset_confirm.value = '1';
             editor.requestSubmit($('reset-submit'));
@@ -122,15 +122,20 @@
             $('mode-hint').textContent = html ?
                 '编辑 HTML 源码。缺少站点入口时，系统会在末尾补上首页按钮。' :
                 '纯文本用链接访问首页。两种格式分别保留草稿，只使用当前版本。';
-            $('home').textContent = html ? '插入首页按钮' : '插入首页链接';
-            if (activation) {
+            if (!home) {
+                $('mode-hint').textContent = '验证码仅供收件人验证邮箱，有效期 5 分钟。纯文本和 HTML 可分别编辑，保存时只使用当前格式。';
+            } else if (activation) {
                 $('mode-hint').textContent = html ? '编辑 HTML 源码。缺少站点入口时会自动补上激活按钮。' :
                     '纯文本用链接前往激活。两种格式分别保留草稿，只使用当前版本。';
-                $('home').textContent = html ? '插入激活按钮' : '插入激活链接';
-            }
-            if (update) {
+                home.textContent = html ? '插入激活按钮' : '插入激活链接';
+            } else if (update) {
                 $('mode-hint').textContent = '如未插入系统更新入口，邮件末尾会自动补上本站后台的更新链接。';
-                $('home').textContent = html ? '插入更新按钮' : '插入更新链接';
+                home.textContent = html ? '插入更新按钮' : '插入更新链接';
+            } else if (digest) {
+                $('mode-hint').textContent = '链接仅可指向本站订阅源管理页。未插入入口时会自动补上。';
+                home.textContent = html ? '插入订阅源按钮' : '插入订阅源链接';
+            } else {
+                home.textContent = html ? '插入首页按钮' : '插入首页链接';
             }
             $('brand').textContent = !html && $('wrap') ? '套用品牌排版' : '载入本套原版正文';
             if (!html && $('wrap')) $('mode-hint').textContent = '写好通知后点「套用品牌排版」，自动加上站点 Logo 和首页按钮。';
@@ -151,7 +156,7 @@
             target = input;
             $('focus').textContent = input === body ? '插入至正文' : '插入至主题';
             for (const el of tokenButtons) {
-                el.disabled = input === subject && ['{{card}}','{{note}}'].includes(el.dataset.token);
+                el.disabled = input === subject && ['{{card}}','{{note}}','{{code}}'].includes(el.dataset.token);
             }
         }
         editor.querySelectorAll('[name=format]').forEach(r => {
@@ -210,11 +215,12 @@
             target.dispatchEvent(new Event('input'));
         }
         for (const el of tokenButtons) el.addEventListener('click', () => insert(el.dataset.token));
-        $('home').onclick = () => {
+        home?.addEventListener('click', () => {
             target = body;
-            const link = update ? '查看系统更新：{{update_url}}' : (activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}');
+            const link = update ? '查看系统更新：{{update_url}}' : digest ? '查看订阅源：{{subscriptions_url}}' :
+                activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}';
             insert(current === 'html' ? $('button').value : link);
-        };
+        });
     }
     if (!queue) return;
 
