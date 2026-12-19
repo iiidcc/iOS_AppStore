@@ -804,8 +804,6 @@ $protect_enabled = $protectConfig['protect_enabled'] ?? '0';
     </div>
 </div>
 
-<?php renderFooter(); ?>
-
 <style>
 /* 模态框样式 */
 .modal-overlay {
