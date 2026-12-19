@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/iiidcc/iOS_AppStore/releases/latest/download/ios-source-manager-full.zip"><strong>⬇ 下载最新版完整安装包</strong></a>　·　<a href="https://github.com/iiidcc/iOS_AppStore/releases/latest">更新说明</a><br>
-  <a href="#宝塔安装">宝塔安装</a>　·　<a href="#首次使用">首次使用</a>　·　<a href="#系统更新">系统更新</a>　·　<a href="#常见问题">常见问题</a>
+  <a href="#程序截图">程序截图</a>　·　<a href="#宝塔安装">宝塔安装</a>　·　<a href="#首次使用">首次使用</a>　·　<a href="#系统更新">系统更新</a>　·　<a href="#常见问题">常见问题</a>
 </p>
 
 ---
@@ -29,17 +29,61 @@
 | **订单与发卡** | 支持付款后自动发卡、活动领卡和手动发卡。用户验证邮箱后可查单、找回卡密。 |
 | **站点管理** | 配置公告和联系方式、编辑邮件模板，查看下载和营收统计。 |
 
-## 🖼️ 程序截图
+## 程序截图
 
-点击截图可查看大图。
+[前台界面](#前台界面) · [管理后台](#管理后台) · [跳到安装教程](#运行环境)
 
-| 首页与卡密激活 | 应用中心 | 订阅源管理 |
-| :---: | :---: | :---: |
-| [![首页与卡密激活][home]][home] | [![应用中心][catalog]][catalog] | [![订阅源管理][admin]][admin] |
+### 前台界面
 
-[home]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/home.png
-[catalog]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/catalog.png
-[admin]: https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/admin.png
+**首页与卡密激活**
+
+[![首页与卡密激活](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/home.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/home.png)
+
+**应用中心与分类筛选**
+
+[![应用中心与分类筛选](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/catalog.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/catalog.png)
+
+**套餐选择与订单确认**
+
+[![套餐选择与订单确认](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/buy.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/buy.png)
+
+**邮箱验证与活动领卡**
+
+[![邮箱验证与活动领卡](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/claim.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/claim.png)
+
+### 管理后台
+
+**应用管理**
+
+[![应用管理](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/apps.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/apps.png)
+
+**订阅源管理**
+
+[![订阅源管理](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/admin.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/admin.png)
+
+**多源聚合与下载地址检测**
+
+[![多源聚合与下载地址检测](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/aggregate.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/aggregate.png)
+
+**套餐与定价**
+
+[![套餐与定价](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/plans.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/plans.png)
+
+**批量生成卡密**
+
+[![批量生成卡密](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/cards.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/cards.png)
+
+**可视化公告与实时预览**
+
+[![可视化公告与实时预览](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/notice.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/notice.png)
+
+**邮件编辑与模板预览**
+
+[![邮件编辑与模板预览](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/mail.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/mail.png)
+
+**系统更新与环境检查**
+
+[![系统更新与环境检查](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/updates.png)](https://raw.githubusercontent.com/iiidcc/iOS_AppStore/main/assets/preview/updates.png)
 
 ## 服务器推荐 · 雨云香港三区（推广）
 

@@ -5,9 +5,11 @@ require_once __DIR__.'/../alt-sync/SubscriptionFetch.php';
 
 /** Only HTTPS GET of public metadata and named release assets. Never attach site or GitHub credentials. */
 final class XgpUpdateFeed {
+    // Stable project ID in signed schema-1 manifests. Never derive request URLs from it.
     public const REPO = 'iiidcc/ios-source-manager';
-    public const RELEASE = 'https://github.com/'.self::REPO.'/releases/';
-    public const API = 'https://api.github.com/repos/'.self::REPO.'/releases/latest';
+    private const GITHUB_REPO = 'iiidcc/iOS_AppStore';
+    public const RELEASE = 'https://github.com/'.self::GITHUB_REPO.'/releases/';
+    public const API = 'https://api.github.com/repos/'.self::GITHUB_REPO.'/releases/latest';
     public const MAX_PACKAGE = 16777216;
     private const ALLOWED = ['github.com','api.github.com','objects.githubusercontent.com',
         'github-releases.githubusercontent.com','release-assets.githubusercontent.com'];
