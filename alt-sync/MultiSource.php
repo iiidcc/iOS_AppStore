@@ -1,10 +1,12 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/MultiHealth.php';
+require_once __DIR__.'/MultiAutomation.php';
 
 /** Additive state for selective sync. Never migrate a site on a read or a cron run. */
 trait XgpMultiSource {
     use XgpMultiHealth;
+    use XgpMultiAutomation;
     private $multiReady=false;
 
     public static function multiLimits():array {
@@ -186,6 +188,9 @@ trait XgpMultiSource {
             $r['hash']=hash('sha256',$r['url']);
             $r['priority']=$s['priority']; $r['source']=$s['name'];
             $r['enabled']=(int)$s['enabled'];$r['mode']=$r['mode']??'auto';
+            // Explicitly selected historical versions are independent entries,
+            // never candidates for merging solely because their names match.
+            if($r['mode']==='auto' && strpos($r['bundle'],'@version:')===0)$r['mode']='separate';
             $r['misses']=(int)$r['misses'];
             $r['aid']=(int)($r['local_app_id']?:$r['app_id']);
             $r['probe']=$this->probeEnabled($cfg,$s);
@@ -338,7 +343,7 @@ trait XgpMultiSource {
         $this->query("REPLACE INTO {$this->mt('apps')} (app_id,active_item,locked_item,auto_hidden,active_url_hash,identity_key,note) VALUES(?,?,?,?,?,?,?)",
             [$id,$m['active_item'],$m['locked_item'],$m['auto_hidden'],$m['active_url_hash'],$m['identity_key']?:bin2hex(random_bytes(32)),$m['note']]);
     }
-    private function applyMulti(array $only):array {
+    private function applyMulti(array $only,bool $publishOnly=false):array {
         $plan=$this->multiCatalog(true);$cfg=$plan['cfg'];
         $sum=$this->summary()+['created'=>0,'updated'=>0,'switched'=>0,'hidden'=>0,'restored'=>0,'alerts'=>0];
         if(!$cfg['enabled'])return $sum;
@@ -346,6 +351,11 @@ trait XgpMultiSource {
         foreach($plan['groups'] as $g){
             if($only && !array_intersect_key($g['items'],$only))continue;
             $id=$g['aid'];$m=$g['meta'];$best=$g['best'];$original=$m;
+            // Automatic scan publication never hides applications or publishes
+            // an unchecked/uncertain candidate. Scheduled failover is unchanged.
+            if($publishOnly && (!$best || $g['conflict'] || $g['items'][$best]['health']!=='ok')){
+                ++$sum[$g['conflict']?'conflicts':'skipped'];continue;
+            }
             if($g['issue'])++$sum['alerts'];
             if($g['conflict']){
                 ++$sum['conflicts'];

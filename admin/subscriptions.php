@@ -49,6 +49,30 @@ function xgps_form_fields($action, array $view) {
     if ($action !== '') xgps_hidden('action', $action);
     foreach ($view as $key=>$value) xgps_hidden($key, $value);
 }
+function xgps_udid_options():?array {
+    if (xgps_scalar($_POST,'udid_settings')!=='1') return null;
+    $enabled=$_POST['udid_enabled']??'0';
+    if (!in_array($enabled,['0','1'],true)) throw new XgpsFormException('UDID 开关无效，请刷新后重试。');
+    $options=['enabled'=>$enabled];
+    // Disabled inputs are not submitted. Retain the saved value in the engine.
+    if ($enabled==='1') $options['udid']=xgps_scalar($_POST,'source_udid');
+    return $options;
+}
+function xgps_udid_fields(array $options):void {
+    static $number=0;
+    $id='xs-udid-'.(++$number);
+    $options=XgpSubscriptionEngine::udidOptions($options);
+    $on=(bool)$options['enabled']; ?>
+<div class="xs-udid wide" data-udid-settings>
+<?php xgps_hidden('udid_settings','1'); ?>
+<label class="xm-check"><input type="checkbox" name="udid_enabled" value="1" role="switch" aria-controls="<?=xgps_h($id)?>" aria-expanded="<?=$on?'true':'false'?>" <?=$on?'checked':''?>>携带 UDID 订阅</label>
+<div id="<?=xgps_h($id)?>" data-udid-panel <?=$on?'':'hidden'?>>
+<label class="xs-field">设备 UDID<input name="source_udid" maxlength="40" pattern="(?:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40})" value="<?=xgps_h($options['udid'])?>" placeholder="输入用于此订阅源的设备 UDID" autocomplete="off" autocapitalize="off" spellcheck="false" <?=$on?'required':'disabled'?>></label>
+<p class="xs-muted">支持 40 位十六进制 UDID 或 8 位-16 位格式。保存后，首次读取、手动同步和定时同步均使用此设置。</p>
+</div>
+<p class="xs-muted">仅向此源的目录请求附加 udid 参数。关闭时使用原订阅地址，并保留已保存的 UDID。</p>
+</div>
+<?php }
 function xgps_price_options(array $labels, string $selected) {
     foreach ($labels as $value=>$label) {
         echo '<option value="',xgps_h($value),'"',($selected===$value?' selected':''),'>',xgps_h($label),'</option>';
@@ -67,6 +91,14 @@ function xgps_selected_ids(int $limit):array {
     $ids = array_values(array_unique(array_map('xgps_id',$raw)));
     if (in_array(0,$ids,true)) throw new XgpsFormException('条目标识无效，请刷新后重试。');
     return $ids;
+}
+function xgps_bulk_selection($engine,array $view,int $revision,bool $subscribing=false):array {
+    $scope=xgps_scalar($_POST,'selection_scope');
+    if($scope==='' || $scope==='page')return ['ids'=>xgps_selected_ids($view['per_page']),'skipped'=>0];
+    if($scope!=='filtered')throw new XgpsFormException('选择范围无效，请刷新后重新选择。');
+    $count=xgps_id($_POST['selection_count'] ?? null);
+    if(!$count)throw new XgpsFormException('全选数量无效，请刷新后重新选择。');
+    return $engine->matchingItemIds($view['src'],$view['state'],$view['q'],$revision,$count,$subscribing);
 }
 function xgps_finish($view, $kind, $message) {
     $_SESSION['xgp_subscription_flash'] = [$kind,$message];
@@ -100,9 +132,8 @@ function xgps_check_source($engine, int $sid, $rev, string $hash):array {
     }
     throw new XgpsFormException('此订阅源已被删除，未执行操作。请从列表重新选择。');
 }
-function xgps_counts($engine, int $sid):array {
-    return ['items'=>(int)$engine->items($sid,'','',1,1)['total'],
-        'subscribed'=>(int)$engine->items($sid,'subscribed','',1,1)['total']];
+function xgps_counts($engine, int $sid,int $revision):array {
+    return $engine->sourceRemovalImpact($sid,$revision);
 }
 function xgps_take_remove_ticket(int $sid):array {
     $t=$_SESSION['xgp_sub_remove_ticket'] ?? null;
@@ -145,7 +176,7 @@ try {
         }
         if (!$installed) throw new XgpsFormException('请先启用选择性同步。');
         if(strpos($action,'multi_')===0)xgps_multi_post($engine,$action,$view);
-        if ($action==='settings' || $action==='price_one' || isset($batchPrices[$action])) {
+        if ($action==='settings' || $action==='price_one' || isset($batchPrices[$action]) || in_array($action,['subscribe','exclude'],true)) {
             $rev=xgps_revision($_POST['expectedRevision'] ?? null);
             xgps_check_source($engine,$view['src'],$rev,xgps_scalar($_POST,'expectedUrlHash'));
         }
@@ -159,13 +190,13 @@ try {
             if ($action === 'add') {
                 $url = xgps_scalar($_POST,'url');
                 if (strlen($url) > 2048 || !filter_var($url,FILTER_VALIDATE_URL) || strtolower((string)parse_url($url,PHP_URL_SCHEME)) !== 'https') throw new XgpsFormException('请输入可公开访问的 HTTPS 软件源 JSON 地址。');
-                $id = $engine->addSource($name, $url, $policy, $pricing,xgps_multi_options(),xgps_cdn_options());
+                $id = $engine->addSource($name, $url, $policy, $pricing,xgps_multi_options(),xgps_cdn_options(),xgps_udid_options());
                 xgps_finish(['src'=>$id,'per_page'=>$pageSize], 'ok', '源已添加，首次发现的 App 已进入待选择列表，尚未导入。');
             }
             if (!$view['src']) throw new XgpsFormException('请先选择订阅源。');
             $enabled = xgps_scalar($_POST,'enabled');
             if (!in_array($enabled,['0','1'],true)) throw new XgpsFormException('源运行状态无效。');
-            $engine->updateSource($view['src'], $name, $policy, $enabled === '1', $pricing, $rev,xgps_multi_options(),xgps_cdn_options());
+            $engine->updateSource($view['src'], $name, $policy, $enabled === '1', $pricing, $rev,xgps_multi_options(),xgps_cdn_options(),xgps_udid_options());
             xgps_finish($view, 'ok', '订阅源设置已保存。已有订阅和已入库应用的收费状态未改变。');
         }
         if (!$view['src']) throw new XgpsFormException('请先选择订阅源。');
@@ -177,7 +208,7 @@ try {
                 $ids=[$itemId];
             } else {
                 $pricing=$batchPrices[$action];
-                $ids=xgps_selected_ids($pageSize);
+                $ids=xgps_bulk_selection($engine,$view,$rev)['ids'];
             }
             $result=$engine->setItemPricing($view['src'],$ids,$pricing,$rev);
             $linked=(int)$result['linked'];
@@ -208,7 +239,7 @@ try {
                 $result=$engine->changeSourceUrl($sid,$url,$rev);
                 xgps_finish($view,'ok','「'.$bound['name'].'」已换用新地址。匹配原目录 '.(int)$result['matched'].' 项，其中 '.(int)$result['retained_subscribed'].' 项继续订阅；新发现 '.(int)$result['new_pending'].' 项待选择，旧目录中 '.(int)$result['absent'].' 项未在新地址出现。未改动本地应用。');
             }
-            $counts=xgps_counts($engine,$sid);
+            $counts=xgps_counts($engine,$sid,$rev);
             if ($action==='remove_prepare') {
                 // Check again after counting; confirm also checks the revision in the delete transaction.
                 xgps_check_source($engine,$sid,$rev,$hash);
@@ -218,26 +249,36 @@ try {
                 exit;
             }
             if ($ticket['counts']!==$counts) throw new XgpsFormException('目录或订阅数量已变化，未删除。请重新查看删除影响。');
-            $result=$engine->removeSource($sid,$rev);
-            xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；所有本地应用均保留。');
+            $deleteApps=$_POST['delete_subscribed_apps']??'0';
+            if(!in_array($deleteApps,['0','1'],true))throw new XgpsFormException('删除应用选项无效，请重新查看删除影响。');
+            $result=$engine->removeSource($sid,$rev,$deleteApps==='1',$ticket['counts']['fingerprint']);
+            $detail=$deleteApps==='1'?'同时删除本地 App '.(int)$result['deleted_apps'].' 项，保留其他源仍在使用的共享 App '.(int)$result['retained_shared'].' 项。':'所有本地应用均保留。';
+            xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；'.$detail);
         }
         if ($action === 'refresh') {
             $result = $engine->refresh($view['src']);
             if($engine->multiSettings()['enabled']){
                 $run=$engine->runMulti([],false,false);
-                xgps_finish($view,'ok','目录已更新，新发现 '.$result['discovered'].' 项。'.xgps_summary($run).'需要检测的新链接交由同步任务分批验证。');
+                $task=$engine->queueMultiSource($view['src']);
+                if($task)$engine->kickMultiWorker();
+                xgps_finish($view,'ok','目录已更新，新发现 '.$result['discovered'].' 项。'.xgps_summary($run).($task?'待入库的已订阅应用已加入自动检测与入库任务。':'已按现有检测结果完成聚合。'));
             }
             xgps_finish($view, !empty($result['conflicts']) ? 'note':'ok', '已同步。新发现 ' . (int)($result['discovered'] ?? 0) . ' 项。' . xgps_summary($result));
         }
         if (in_array($action, ['subscribe','exclude'], true)) {
-            $ids = xgps_selected_ids($pageSize);
-            $result = $engine->setItems($view['src'], $ids, $action === 'subscribe' ? 'subscribed':'excluded');
+            $selection=xgps_bulk_selection($engine,$view,$rev,$action==='subscribe');
+            $ids=$selection['ids'];
+            $removed=$selection['skipped']?'已跳过上游已移除的 '.$selection['skipped'].' 项。':'';
+            if(!$ids)xgps_finish($view,'note','没有可订阅的条目。'.$removed);
+            $result = $engine->setItems($view['src'], $ids, $action === 'subscribe' ? 'subscribed':'excluded',$rev);
             if($action==='subscribe' && $engine->multiSettings()['enabled']){
                 $result=$engine->runMulti($ids,false,false);
-                xgps_finish($view,'ok','已提交订阅。'.xgps_summary($result).'开启检测的地址通过验证后才会入库。');
+                $task=$engine->enqueueMultiTask($ids);
+                if($task)$engine->kickMultiWorker();
+                xgps_finish($view,'ok','已提交 '.count($ids).' 项订阅。'.$removed.xgps_summary($result).($task?'已自动开始分批检测，通过后逐批聚合入库，可在上方查看进度。':'符合当前同步规则的应用已处理。'));
             }
-            $label = $action === 'subscribe' ? '已提交勾选项的订阅。' : '已设为不订阅；已入库的本地应用不会被删除。';
-            xgps_finish($view, !empty($result['conflicts'])?'note':'ok', $label . xgps_summary($result));
+            $label = $action === 'subscribe' ? '已提交 '.count($ids).' 项订阅。' : '已将 '.count($ids).' 项设为不订阅；已入库的本地应用不会被删除。';
+            xgps_finish($view, !empty($result['conflicts'])?'note':'ok', $label . $removed . xgps_summary($result));
         }
         throw new XgpsFormException('请求的操作无效。');
     }
@@ -253,9 +294,10 @@ try {
         if ($source) {
             $sourceStats=$engine->multiCounts($view['src']);
             $sourceCdn=$engine->sourceCdn($view['src']);
+            $sourceUdid=$engine->sourceUdid($view['src']);
             $ticket=$_SESSION['xgp_sub_remove_ticket'] ?? null;
             if (is_array($ticket) && $ticket['sid']===$view['src']) {
-                if ($ticket['expires']<=time() || xgps_revision($source['revision'] ?? null)!==$ticket['revision'] ||
+                if (!isset($ticket['counts']['fingerprint']) || $ticket['expires']<=time() || xgps_revision($source['revision'] ?? null)!==$ticket['revision'] ||
                     !hash_equals($ticket['hash'],hash('sha256',(string)$source['url']))) {
                     unset($_SESSION['xgp_sub_remove_ticket']);
                     if (!$flash) $flash=['note','删除预览已过期或源已变化，未执行删除。请重新查看删除影响。'];
@@ -292,6 +334,10 @@ renderHeader('订阅源管理', 'subscriptions');
 .xs-wrap .xm-cdn [hidden]{display:none!important}
 .xs-wrap .xm-cdn .xm-check{font-weight:600}
 .xs-wrap .xm-cdn input:disabled{opacity:.6;cursor:not-allowed}
+.xs-wrap .xs-udid{border:1px solid #e0e8f2;background:#f8fafd;padding:14px 16px;border-radius:10px;display:grid;gap:9px;min-width:0}
+.xs-wrap .xs-udid [hidden]{display:none!important}
+.xs-wrap .xs-udid .xm-check{font-weight:600}
+.xs-wrap .xs-udid [data-udid-panel]{display:grid;gap:7px;min-width:0}
 
 @media(max-width:560px){.xs-wrap .xs-searchline input[type=search]{flex-basis:70%}.xs-wrap .xs-searchline .xs-size{margin-left:auto}}
 </style>
@@ -331,6 +377,7 @@ renderHeader('订阅源管理', 'subscriptions');
 .xs-rate-cell{width:245px}
 .xs-wrap .xs-rate-note{margin:0 0 10px}
 .xs-wrap .xs-batch{margin-left:auto;gap:6px}
+.xs-wrap .xs-selection-actions [hidden]{display:none!important}
 .xs-wrap td{overflow-wrap:anywhere}
 .xs-mobile{display:none}
 @media(max-width:800px){
@@ -373,8 +420,8 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <label class="xs-field">以后新出现的 App<select name="policy"><option value="pending">待我选择（不入库）</option><option value="auto">自动订阅并入库</option></select></label>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,'free'); ?></select></label>
 <?php xgps_multi_fields(['probe'=>0,'priority'=>50,'enabled'=>1],$mc); ?>
-<?php xgps_cdn_fields(null,[]); ?>
-<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有 Bundle ID 时按源内编号或唯一名称跟踪，同一源内无法区分的重复项会跳过。</div>
+<?php xgps_cdn_fields(null,[]); xgps_udid_fields([]); ?>
+<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有 Bundle ID 时按源内编号或唯一名称跟踪；同名不同版本分别保留供选择，无法区分的同名同版本或重复编号仍会跳过。</div>
 <div class="xs-add-actions wide"><button type="button" class="btn btn-secondary" data-collapse-source hidden>收起</button><button type="submit" class="btn btn-primary">读取并添加源</button></div>
 </form></div></details>
 </section>
@@ -394,7 +441,7 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <label class="xs-field">运行状态<select name="enabled"><option value="1" <?= (int)$source['enabled']?'selected':'' ?>>参与定时同步</option><option value="0" <?= (int)$source['enabled']?'':'selected' ?>>暂停此源</option></select></label>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,$source['pricing']); ?></select></label>
 <?php xgps_multi_fields($mSource,$mc); ?>
-<?php xgps_cdn_fields((string)$source['url'],$sourceCdn); ?>
+<?php xgps_cdn_fields((string)$source['url'],$sourceCdn); xgps_udid_fields($sourceUdid); ?>
 <p class="xs-muted wide">收费策略只影响新入库且未单独设置的 App，不改已入库应用。选择跟随上游时，首次未标明收费的按免费入库，后续未标明时保留原状态。</p>
 <div class="wide"><button type="submit" class="btn btn-primary">保存订阅源设置</button></div></form>
 <hr class="xs-divider">
@@ -406,20 +453,24 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <p class="xs-muted wide" id="xs-url-help">仅限同一源更换地址。按 Bundle ID、源内编号或唯一名称保留已有选择。新条目进入待选择，未匹配的旧条目保留，不改动本地应用。</p>
 <div class="wide"><button type="submit" class="btn btn-secondary">验证并修改此源地址</button></div></form>
 <hr class="xs-divider">
-<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">移除这个源的目录和订阅关系，停止从它接收更新。已入库的本地 App 保留。</p>
+<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">先查看删除影响，再确认是否删除；下一步可选择同时删除此源已订阅的本地 App。默认保留本地 App。</p>
 <form class="xs-tools" method="post" action="subscriptions.php"><?php xgps_form_fields('remove_prepare',$view); xgps_binding_fields($source); ?>
-<button class="btn xs-danger" type="submit">查看删除影响</button></form>
+<button class="btn xs-danger" type="submit">删除订阅源</button></form>
 <?php else: ?><p class="xs-muted">请先更新订阅引擎，再修改订阅地址或删除源。</p><?php endif; ?>
 </details></section>
 <?php if($removePreview): ?>
 <section class="xs-panel xs-confirmbox" id="xs-remove-preview" aria-labelledby="xs-confirm-title" tabindex="-1">
 <h3 id="xs-confirm-title">确认删除「<?=xgps_h($source['name'])?>」？</h3>
 <p class="xs-muted xs-url">当前地址：<?=xgps_h($source['url'])?></p>
-<p>将移除 <strong><?=(int)$removePreview['counts']['items']?></strong> 项源目录记录，其中 <strong><?=(int)$removePreview['counts']['subscribed']?></strong> 项已订阅。删除后，订阅选择不能恢复；本地 App 不会被删除。</p>
-<p class="xs-muted">此确认只对当前源及其预览状态有效，5 分钟后失效。取消不会更改任何数据。</p>
-<form class="xs-tools" method="post" action="subscriptions.php"><?php xgps_form_fields('',$view); xgps_binding_fields($source); xgps_hidden('remove_ticket',$removePreview['token']); ?>
-<button class="btn btn-secondary" type="submit" name="action" value="remove_cancel">取消，保留订阅源</button>
-<button class="btn xs-confirm" type="submit" name="action" value="remove_confirm">确认删除此订阅源</button></form>
+<p>将移除 <strong><?=(int)$removePreview['counts']['items']?></strong> 项源目录记录，其中 <strong><?=(int)$removePreview['counts']['subscribed']?></strong> 项已订阅。删除后，订阅选择不能恢复。</p>
+<p class="xs-muted">已关联本地 App <?=(int)$removePreview['counts']['local_apps']?> 项；可同时删除 <?=(int)$removePreview['counts']['delete_apps']?> 项，其他源仍在订阅或使用的共享 App <?=(int)$removePreview['counts']['shared_apps']?> 项将保留。</p>
+<?php if($removePreview['counts']['names']): ?><p class="xs-muted">可删除的本地 App：<?=xgps_h(implode('、',$removePreview['counts']['names']))?><?= $removePreview['counts']['delete_apps']>10?' 等 '.$removePreview['counts']['delete_apps'].' 项':'' ?>。</p><?php endif; ?>
+<p class="xs-muted">此确认只对当前源及其预览状态有效，5 分钟后失效；目录、应用或共享关系变化后需要重新预览。取消不会更改任何数据。</p>
+<form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('',$view); xgps_binding_fields($source); xgps_hidden('remove_ticket',$removePreview['token']); ?>
+<label class="xs-enable wide"><input class="xs-check" type="checkbox" name="delete_subscribed_apps" value="1" data-remove-apps data-delete-count="<?=(int)$removePreview['counts']['delete_apps']?>" <?= !$removePreview['counts']['delete_apps']?'disabled':'' ?>>同时删除此源已订阅且未被其他源使用的本地 App（<?=(int)$removePreview['counts']['delete_apps']?> 项）</label>
+<p class="xs-muted wide" data-remove-warning>未勾选时保留所有本地 App；勾选后会从应用库永久删除上述 App，不能通过取消订阅恢复。</p>
+<div class="xs-row wide"><button class="btn btn-secondary" type="submit" name="action" value="remove_cancel">取消，保留订阅源</button>
+<button class="btn xs-confirm" type="submit" name="action" value="remove_confirm" data-remove-confirm>确认删除此订阅源</button></div></form>
 </section><?php endif; ?>
 <section class="xs-panel">
 <h3>选择 App</h3><p class="xs-muted">已订阅的应用会随上游更新。待选择的应用只存在于此目录；不订阅的应用不会自动加回。新应用入库时优先匹配已有同名分组，未匹配则使用默认分组。</p>
@@ -430,10 +481,14 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <?php if($view['q']!=='' || $view['state']!==''): ?><a class="xs-link" href="<?=xgps_h(xgps_link(['src'=>$view['src'],'per_page'=>$pageSize]))?>">清除筛选</a><?php endif; ?>
 <?php xgps_page_size($view); ?></form>
 <?php if(!$items): ?><p class="xs-empty">当前条件下没有 App。</p><?php else: ?>
-<form method="post" action="subscriptions.php" id="xs-items-form"><?php xgps_form_fields('',$view); xgps_binding_fields($source); ?>
+<form method="post" action="subscriptions.php" id="xs-items-form"><?php xgps_form_fields('',$view); xgps_binding_fields($source); xgps_hidden('selection_scope','page'); xgps_hidden('selection_count',$total); ?>
 <div class="xs-tools"><span class="xs-muted" id="xs-selected-count" aria-live="polite">勾选本页条目后操作</span>
 <button class="btn btn-primary" type="submit" name="action" value="subscribe">订阅所选</button>
 <button class="btn btn-secondary" type="submit" name="action" value="exclude">不订阅所选</button>
+<div class="xs-row xs-selection-actions">
+<button class="btn btn-secondary btn-sm" type="button" data-select-filtered hidden <?= $total>ALT_SYNC_MAX_APPS?'disabled':'' ?>><?= $view['q']!=='' || $view['state']!==''?'全选筛选结果':'全选所有页' ?></button>
+<button class="btn btn-secondary btn-sm" type="button" data-clear-selection hidden>清空选择</button>
+</div>
 <div class="xs-row xs-batch">
 <button class="btn btn-secondary btn-sm" type="submit" name="action" value="price_free">批量设为免费</button>
 <button class="btn btn-secondary btn-sm" type="submit" name="action" value="price_paid">批量设为付费</button>
@@ -450,6 +505,7 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <td><span class="xs-appname"><?=xgps_h($item['name'])?></span><span class="xs-bundle"><?php
 if (strpos($item['bundle'], '@name:') === 0) echo '按源内名称匹配';
 elseif (strpos($item['bundle'], '@id:') === 0) echo '按源内编号匹配';
+elseif (strpos($item['bundle'], '@version:') === 0) echo '按源内名称与版本匹配';
 else echo xgps_h($item['bundle']);
 ?></span></td>
 <td><span class="xs-mobile">上游版本：</span><?=xgps_h($item['version'])?></td>
@@ -468,7 +524,7 @@ else echo xgps_h($item['bundle']);
 <td><span class="xs-tag <?=xgps_h($st)?>"><?=xgps_h($stateLabels[$st] ?? '未知')?></span>
 <?php if(!(int)$item['present']): ?><span class="xs-issue">上游已移除或本次未匹配</span><?php endif; ?>
 <?php if(!empty($item['issue'])): ?><span class="xs-issue"><?=xgps_h($item['issue'])?></span><?php endif; ?></td></tr>
-<?php endforeach; ?></tbody></table></div><p class="xs-muted">批量操作只处理本页勾选的条目。取消订阅仅停止后续更新，不删除本地应用。</p>
+<?php endforeach; ?></tbody></table></div><p class="xs-muted">表头复选框仅全选本页；“全选所有页 / 全选筛选结果”可跨页选择当前源符合条件的全部条目（最多 <?=number_format(ALT_SYNC_MAX_APPS)?> 项）。订阅时跳过上游已移除的条目。取消订阅仅停止后续更新，不删除本地应用。</p>
 <?php endif; ?>
 <div class="xs-pages"><span class="xs-muted">共 <?=$total?> 项 · 第 <?=$view['page']?> / <?=$pages?> 页</span><div class="xs-row">
 <?php if($view['page']>1): ?><a class="xs-link" href="<?=xgps_h(xgps_link($view,['page'=>$view['page']-1]))?>">上一页</a><?php endif; ?>
@@ -516,6 +572,19 @@ else echo xgps_h($item['bundle']);
             }catch(e){return false;}
         });
     }
+    document.querySelectorAll('[data-udid-settings]').forEach(function(root){
+        var flag=root.querySelector('[name=udid_enabled]');
+        var panel=root.querySelector('[data-udid-panel]');
+        var field=root.querySelector('[name=source_udid]');
+        function updateUdid(){
+            panel.hidden=!flag.checked;
+            field.disabled=!flag.checked;
+            field.required=flag.checked;
+            flag.setAttribute('aria-expanded',String(flag.checked));
+        }
+        flag.addEventListener('change',updateUdid);
+        updateUdid();
+    });
     <?php xgps_cdn_script(); ?>
     var addition=document.getElementById('xs-add-source');
     if(addition){
@@ -536,16 +605,41 @@ else echo xgps_h($item['bundle']);
             else form.querySelector('button[type=submit]').click();
         });
     });
+    var removeApps=document.querySelector('[data-remove-apps]');
+    if(removeApps){
+        var removeButton=removeApps.form.querySelector('[data-remove-confirm]');
+        function updateRemoval(){removeButton.textContent=removeApps.checked?'确认删除源和 '+removeApps.dataset.deleteCount+' 个 App':'确认删除此订阅源，保留 App';}
+        removeApps.addEventListener('change',updateRemoval);updateRemoval();
+        removeApps.form.addEventListener('submit',function(event){
+            if(event.submitter && event.submitter.value==='remove_confirm' && removeApps.checked && !confirm('将永久删除此订阅源及 '+removeApps.dataset.deleteCount+' 个本地 App。其他源仍使用的共享 App 会保留。确认继续？'))event.preventDefault();
+        });
+    }
     var form=document.getElementById('xs-items-form'); if(!form)return;
     var all=document.getElementById('xs-all'), boxes=Array.from(document.querySelectorAll('.xs-item')), status=document.getElementById('xs-selected-count'), buttons=form.querySelectorAll('button[type=submit]');
-    all.hidden=false;all.nextElementSibling.hidden=false;
-    function update(){var count=boxes.filter(function(b){return b.checked;}).length;all.checked=boxes.length>0&&count===boxes.length;all.indeterminate=count>0&&count<boxes.length;status.textContent='本页已选 '+count+' 项';buttons.forEach(function(b){b.disabled=!count;});}
-    all.addEventListener('change',function(){boxes.forEach(function(b){b.checked=all.checked;});update();});
-    boxes.forEach(function(box){box.addEventListener('change',update);});update();
+    var scope=form.elements.selection_scope, total=Number(form.elements.selection_count.value), selectFiltered=form.querySelector('[data-select-filtered]'), clearSelection=form.querySelector('[data-clear-selection]');
+    all.hidden=false;all.nextElementSibling.hidden=false;selectFiltered.hidden=false;clearSelection.hidden=false;
+    function update(){
+        var count=boxes.filter(function(b){return b.checked;}).length, filtered=scope.value==='filtered';
+        all.checked=boxes.length>0&&count===boxes.length;all.indeterminate=count>0&&count<boxes.length;
+        status.textContent=filtered?'已选全部筛选结果 '+total.toLocaleString()+' 项（跨所有页）':'本页已选 '+count+' 项';
+        buttons.forEach(function(b){b.disabled=!(filtered?total:count);});
+        selectFiltered.setAttribute('aria-pressed',String(filtered));clearSelection.disabled=!(filtered||count);
+    }
+    all.addEventListener('change',function(){scope.value='page';boxes.forEach(function(b){b.checked=all.checked;});update();});
+    boxes.forEach(function(box){box.addEventListener('change',function(){scope.value='page';update();});});
+    selectFiltered.addEventListener('click',function(){scope.value='filtered';boxes.forEach(function(b){b.checked=true;});update();});
+    clearSelection.addEventListener('click',function(){scope.value='page';boxes.forEach(function(b){b.checked=false;});update();});update();
     var rates=Array.from(document.querySelectorAll('.xs-wrap select[name=pricing]'));
     document.querySelector('.xs-wrap').addEventListener('submit',function(event){
         var dirty=rates.find(function(input){return input.form!==event.target && !input.options[input.selectedIndex].defaultSelected;});
-        if(!dirty)return;
+        if(!dirty){
+            if(event.target===form && scope.value==='filtered'){
+                var action=event.submitter && event.submitter.value;
+                var names={subscribe:'订阅',exclude:'设为不订阅',price_free:'设为免费',price_paid:'设为付费',price_inherit:'跟随订阅源收费设置'};
+                if(!names[action] || !confirm('将对当前订阅源符合筛选条件的全部 '+total.toLocaleString()+' 项执行「'+names[action]+'」，包含其他页面的条目。'+(action==='subscribe'?'上游已移除的条目会跳过。':'')+'是否继续？'))event.preventDefault();
+            }
+            return;
+        }
         if(event.target!==form && confirm('其他收费选择尚未保存，是否放弃这些修改并继续？'))return;
         event.preventDefault();
         var details=dirty.closest('details');if(details)details.open=true;

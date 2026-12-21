@@ -1,6 +1,9 @@
 <?php
 declare(strict_types=1);
 
+// Shared by the HTTP reader and managed subscriptions, including legacy feed checks.
+const ALT_SYNC_MAX_APPS = 20000;
+
 /**
  * Normalize an AltSource document without any network or filesystem access.
  * PHP 7.4+; no extensions beyond PHP's standard library are required.
@@ -34,7 +37,7 @@ function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = []): a
         }
         $bundle = alt_sync_norm_first_string($app, ['bundleIdentifier', 'bundleId', 'bundleID']);
         $sourceKey = $bundle === '' ? ($sourceKeys[$index] ?? '') : '';
-        if ($bundle === '' ? !preg_match('/\A@(name|id):[0-9a-f]{64}\z/D', $sourceKey)
+        if ($bundle === '' ? !preg_match('/\A@(name|id|version):[0-9a-f]{64}\z/D', $sourceKey)
             : (strlen($bundle) > 255 || !preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/D', $bundle))) {
             $warnings[] = $where . ': skipped missing or invalid Bundle ID.';
             continue;
@@ -146,7 +149,11 @@ function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = []): a
         }
         // Keep local subscription keys out of exported application descriptions.
         $key = $sourceKey !== '' ? $sourceKey : strtolower($bundle);
-        if ($sourceKey !== '') $row['source_key'] = $sourceKey;
+        if ($sourceKey !== '') {
+            $row['source_key'] = $sourceKey;
+            // Internal identity input, before the display version is shortened.
+            $row['source_version'] = $chosenVersion;
+        }
         if (isset($byBundle[$key])) {
             $warnings[] = $where . ': duplicate Bundle ID; kept newest dated release (first on ties).';
             if ($row['release_ts'] > $byBundle[$key]['release_ts']) {

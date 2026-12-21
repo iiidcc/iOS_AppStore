@@ -11,6 +11,8 @@ final class XgpSubscriptionEngine {
     private $db, $prefix, $mysql, $sys, $sourcesTable, $itemTable, $appsTable, $opts;
     private $pricesTable, $pricesReady=false;
     private $cdnTable, $cdnReady=false;
+    private $udidTable, $udidReady=false;
+    private const UDID_DEFAULT=['enabled'=>0,'udid'=>''];
     private const CDN_DEFAULT=['enabled'=>0,'kind'=>'jsdelivr','host'=>'cdn.jsdelivr.net','origin'=>''];
     public const CDN_PROXY='gh-proxy.com';
     private const CDN_RAW_MAX=20000000;
@@ -26,6 +28,7 @@ final class XgpSubscriptionEngine {
         $this->itemTable="`{$prefix}xgp_sub_items`";
         $this->pricesTable="`{$prefix}xgp_sub_pricing`";
         $this->cdnTable="`{$prefix}xgp_sub_cdn`";
+        $this->udidTable="`{$prefix}xgp_sub_udid`";
         $this->appsTable="`{$prefix}category`";
         $this->opts=$opts;
     }
@@ -191,6 +194,56 @@ final class XgpSubscriptionEngine {
         // The proxy expects a complete HTTPS URL, not a second round of URL encoding.
         return ['target'=>'https://'.$host.'/'.$url,'reason'=>$type==='release'?'Releases 附件使用 GitHub 代理':'仓库文件使用 GitHub 代理','type'=>$type];
     }
+    public static function udidOptions(array $options):array {
+        $o=$options+self::UDID_DEFAULT;
+        if(!in_array($o['enabled'],[0,1,'0','1',false,true],true) || !is_string($o['udid']))
+            throw new XgpSubscriptionException('UDID 设置无效，请刷新后重试');
+        $udid=trim($o['udid']);
+        if($udid!=='' && !preg_match('/\A(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})\z/iD',$udid))
+            throw new XgpSubscriptionException('请填写有效的设备 UDID（40 位十六进制或 8 位-16 位格式）');
+        if($o['enabled'] && $udid==='')throw new XgpSubscriptionException('开启 UDID 订阅后，请填写设备 UDID');
+        return ['enabled'=>(int)$o['enabled'],'udid'=>$udid];
+    }
+    /** Change only the request URL. Keep source identity and stored payload metadata unchanged. */
+    public static function udidRequestUrl(string $url,array $options):string {
+        $o=self::udidOptions($options);
+        if(!$o['enabled'])return $url;
+        $pieces=explode('#',$url,2);
+        $fragment=isset($pieces[1])?'#'.$pieces[1]:'';
+        $parts=explode('?',$pieces[0],2);
+        $query=[];
+        foreach(isset($parts[1])?explode('&',$parts[1]):[] as $part){
+            $key=urldecode(explode('=',$part,2)[0]);
+            // Remove duplicates, encoded keys and PHP array variants of udid.
+            if($part!=='' && !preg_match('/\Audid(?:\[.*\])?\z/D',$key))$query[]=$part;
+        }
+        $query[]='udid='.rawurlencode($o['udid']);
+        return $parts[0].'?'.implode('&',$query).$fragment;
+    }
+    private function hasUdid():bool {
+        return $this->udidReady || ($this->udidReady=$this->tableExists('xgp_sub_udid'));
+    }
+    public function sourceUdid(int $sid):array {
+        if($sid<1 || !$this->hasUdid())return self::UDID_DEFAULT;
+        $row=$this->query("SELECT enabled,udid FROM {$this->udidTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
+        return $row?self::udidOptions($row):self::UDID_DEFAULT;
+    }
+    private function ensureUdid(?array $options):void {
+        if($options===null || $options===self::UDID_DEFAULT || $this->hasUdid())return;
+        if($this->db->inTransaction())throw new LogicException('Unexpected transaction during UDID setup');
+        $end=$this->mysql?' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4':'';
+        $this->db->exec("CREATE TABLE IF NOT EXISTS {$this->udidTable} (
+            source_id BIGINT PRIMARY KEY, enabled SMALLINT NOT NULL DEFAULT 0, udid VARCHAR(40) NOT NULL)$end");
+        $this->udidReady=true;
+    }
+    private function saveUdid(int $sid,?array $options):void {
+        if($options===null)return;
+        if($options===self::UDID_DEFAULT){
+            if($this->hasUdid())$this->query("DELETE FROM {$this->udidTable} WHERE source_id=?",[$sid]);
+            return;
+        }
+        $this->query("REPLACE INTO {$this->udidTable}(source_id,enabled,udid) VALUES (?,?,?)",[$sid,$options['enabled'],$options['udid']]);
+    }
     private function normalizeCdn(?array $options,string $url):?array {
         return $options===null?null:self::cdnOptions($options,$url);
     }
@@ -293,24 +346,36 @@ final class XgpSubscriptionEngine {
         }
         return $nameKey;
     }
+    private function versionKey(string $nameKey,string $version):string {
+        return '@version:'.hash('sha256',json_encode([$nameKey,$version],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR));
+    }
     private function scopedApps(int $sid,array $apps):array {
-        $out=[];
+        $out=[];$known=[];
+        foreach($apps as $app)if(isset($app['variant_key'])){
+            $known=array_fill_keys($this->query("SELECT bundle FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetchAll(PDO::FETCH_COLUMN),true);
+            break;
+        }
         foreach($apps as $key=>$app){
             if(isset($app['source_key'])){
                 $key=$app['source_key'].':'.$sid;
+                // A version entry keeps its identity if its siblings disappear.
+                // Existing legacy name links retain their established behavior.
+                if(isset($app['variant_key']) && !isset($known[$key]) && isset($known[$app['variant_key'].':'.$sid]))$key=$app['variant_key'].':'.$sid;
                 $app['source_key']=$key;
             }
+            unset($app['variant_key']);
             $out[$key]=$app;
         }
         return $out;
     }
-    private function document(string $url):array {
+    private function document(string $url,?array $udid=null):array {
         if(strlen($url)>2048||alt_sync_norm_url($url)===''||strtolower((string)parse_url($url,PHP_URL_SCHEME))!=='https')$this->error('请填写有效的 HTTPS 软件源地址');
         try {
+            $request=self::udidRequestUrl($url,$udid??self::UDID_DEFAULT);
             if(!function_exists('xgpFetchFeed'))require_once __DIR__.'/SubscriptionFetch.php';
-            $doc=xgpFetchFeed($url);
+            $doc=xgpFetchFeed($request);
         } catch(Throwable $e){$this->error('无法读取软件源：请检查地址、网络、HTTPS 证书、JSON 格式和大小限制');}
-        if(!isset($doc['apps'])||!is_array($doc['apps'])||count($doc['apps'])>10000)$this->error('需要包含 apps 列表的兼容 JSON，最多一万个应用');
+        if(!isset($doc['apps'])||!is_array($doc['apps'])||count($doc['apps'])>ALT_SYNC_MAX_APPS)$this->error('需要包含 apps 列表的兼容 JSON，最多 '.number_format(ALT_SYNC_MAX_APPS).' 个应用');
         // Group IDs, when used by the feed, only look up *that source's* labels.
         $groupNames=[];
         foreach(['groups','categories'] as $key)foreach((array)($doc[$key]??[]) as $k=>$g){
@@ -365,24 +430,48 @@ final class XgpSubscriptionEngine {
             $groups[$key]=isset($groups[$key])&&$groups[$key]!==$type?'default':$type;
         }
         unset($app);
-        // No first/last-wins rule for ambiguous identities, even if one
-        // duplicate happens to have a later timestamp than the other.
-        $counts=array_count_values($keys); $duplicates=0;
+        // Same-name historical versions are separate entries. Give each a
+        // temporary key until normalization has selected its actual release.
+        // Duplicate explicit upstream IDs remain ambiguous and are rejected.
+        $counts=array_count_values($keys);$duplicates=0;$variantNames=[];
         foreach($keys as $i=>$key){
-            if($counts[$key]>1 || ($nameCounts[$key]??0)>1){unset($keys[$i]);++$duplicates;}
+            if($counts[$key]>1 || ($nameCounts[$key]??0)>1){
+                if(strpos($key,'@name:')===0){
+                    $keys[$i]='@version:'.hash('sha256',$key.':'.$i);
+                    $variantNames[$keys[$i]]=$key;
+                }else{unset($keys[$i]);++$duplicates;}
+            }
         }
-        $notice=$duplicates?"已跳过 {$duplicates} 条源内编号或名称重复的无 Bundle ID 应用，未覆盖本地记录。":'';
         try {$norm=alt_normalize($doc,$url,$keys);}
-        catch(Throwable $e){$this->error($notice.'未发现可订阅 App：请检查应用名称、版本号和下载地址。');}
-        $out=[];
+        catch(Throwable $e){$this->error('未发现可订阅 App：请检查重复编号、应用名称、版本号和下载地址。');}
+        $entries=[];$versionCounts=[];
         foreach($norm['apps'] as $a){
             // Local category.bt1a is TEXT; do not silently truncate oversized links
             // or let a malformed single URL abort a whole source transaction.
             if(strlen($a['fields']['bt1a'])>65535)continue;
-            $key=$a['source_key']??strtolower($a['bundle_id']); $a['local_type']=$groups[$key]??'default';
+            $base=$a['source_key']??strtolower($a['bundle_id']);
+            $nameKey=$variantNames[$base]??null;
+            $a['local_type']=$groups[$nameKey??$base]??'default';
+            if($nameKey!==null){
+                $base=$a['source_key']=$this->versionKey($nameKey,$a['source_version']);
+                $versionCounts[$base]=($versionCounts[$base]??0)+1;
+            }elseif(strpos($base,'@name:')===0){
+                $a['variant_key']=$this->versionKey($base,$a['source_version']);
+            }
+            unset($a['source_version']);
+            $entries[]=[$base,$a];
+        }
+        $out=[];$versions=0;
+        foreach($entries as [$key,$a]){
+            // No first/last-wins for identical names AND versions, regardless
+            // of date, list order or download URL.
+            if(($versionCounts[$key]??0)>1){++$duplicates;continue;}
+            if(isset($versionCounts[$key]))++$versions;
             $out[$key]=$a;
         }
-        if(!$out)$this->error('源中没有可入库的兼容应用（请核对名称、版本和下载地址长度）');
+        $notice=$versions?"已按名称与版本分别保留 {$versions} 条同名应用。":'';
+        if($duplicates)$notice.="已跳过 {$duplicates} 条编号重复或同名同版本的无 Bundle ID 应用，未覆盖本地记录。";
+        if(!$out)$this->error($notice.'源中没有可入库的兼容应用（请核对名称、版本和下载地址长度）');
         return [$out,$notice,count($out)===count($doc['apps'])];
     }
     // Only compare the URL origin canonically; path, query order and escapes can be significant.
@@ -410,7 +499,7 @@ final class XgpSubscriptionEngine {
         if($this->urlIdentity($before['url'])===$this->urlIdentity($url))$this->error('订阅地址没有变化');
         $this->availableUrl($url,$sid);
         // Network fetch must stay outside the transaction and the cross-process sync lock.
-        [$apps,$notice]=$this->document($url);
+        [$apps,$notice]=$this->document($url,$this->sourceUdid($sid));
         $apps=$this->scopedApps($sid,$apps);
         return $this->tx(function()use($sid,$url,$expectedRevision,$apps,$notice){
             $this->checkedSource($sid,$expectedRevision);
@@ -451,50 +540,108 @@ final class XgpSubscriptionEngine {
             return $result;
         });
     }
-    public function removeSource(int $sid,int $expectedRevision):array {
-        return $this->tx(function()use($sid,$expectedRevision){
+    public function sourceRemovalImpact(int $sid,int $expectedRevision):array {
+        $this->checkedSource($sid,$expectedRevision);
+        $counts=$this->query("SELECT COUNT(*) AS items,SUM(CASE WHEN state='subscribed' THEN 1 ELSE 0 END) AS subscribed FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
+        $candidates=[];$otherApps=[];$otherBundles=[];
+        $lock=$this->mysql && $this->db->inTransaction()?' FOR UPDATE':'';
+        $collect=function(array $rows)use(&$candidates){
+            foreach($rows as $row){$id=(int)$row['id'];$candidates[$id]['name']=$row['name'];$candidates[$id]['bundles'][$row['bundle']]=true;}
+        };
+        $collect($this->all("SELECT c.id,c.name,i.bundle FROM {$this->itemTable} i JOIN {$this->appsTable} c ON c.id=i.local_app_id WHERE i.source_id=? AND i.state='subscribed'".$lock,[$sid]));
+        foreach($this->all("SELECT bundle,local_app_id FROM {$this->itemTable} WHERE source_id<>? AND state='subscribed'",[$sid]) as $row){
+            $otherBundles[$row['bundle']]=true;
+            if($row['local_app_id']!==null)$otherApps[(int)$row['local_app_id']]=true;
+        }
+        if($this->hasMulti()){
+            $collect($this->all("SELECT c.id,c.name,i.bundle FROM {$this->itemTable} i JOIN {$this->mt('links')} l ON l.item_id=i.id JOIN {$this->appsTable} c ON c.id=l.app_id WHERE i.source_id=? AND i.state='subscribed'".$lock,[$sid]));
+            foreach($this->all("SELECT l.app_id FROM {$this->mt('links')} l JOIN {$this->itemTable} i ON i.id=l.item_id WHERE i.source_id<>? AND i.state='subscribed' AND l.app_id>0",[$sid]) as $row)$otherApps[(int)$row['app_id']]=true;
+        }
+        ksort($candidates,SORT_NUMERIC);$delete=[];$names=[];$proof=[];$shared=0;
+        foreach($candidates as $id=>$row){
+            $keep=isset($otherApps[$id]) || (bool)array_intersect_key($row['bundles'],$otherBundles);
+            $proof[]=[$id,$row['name'],$keep];
+            if($keep){++$shared;continue;}
+            $delete[]=$id;
+            if(count($names)<10)$names[]=$row['name'];
+        }
+        $this->checkedSource($sid,$expectedRevision);
+        return ['items'=>(int)$counts['items'],'subscribed'=>(int)$counts['subscribed'],'local_apps'=>count($candidates),
+            'delete_apps'=>count($delete),'shared_apps'=>$shared,'delete_ids'=>$delete,'names'=>$names,
+            'fingerprint'=>hash('sha256',json_encode($proof,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR))];
+    }
+    public function removeSource(int $sid,int $expectedRevision,bool $deleteApps=false,?string $expectedFingerprint=null):array {
+        return $this->tx(function()use($sid,$expectedRevision,$deleteApps,$expectedFingerprint){
             $this->checkedSource($sid,$expectedRevision);
             $row=$this->query("SELECT COUNT(*) AS removed_items, COUNT(local_app_id) AS unlinked_apps FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
+            $impact=null;
+            if($deleteApps){
+                $impact=$this->sourceRemovalImpact($sid,$expectedRevision);
+                if($expectedFingerprint===null || !hash_equals($impact['fingerprint'],$expectedFingerprint))$this->error('关联应用或共享关系已变化，请重新查看删除影响');
+                foreach(array_chunk($impact['delete_ids'],200) as $chunk){
+                    $ph=implode(',',array_fill(0,count($chunk),'?'));
+                    $rows=$this->all("SELECT id FROM {$this->appsTable} WHERE id IN ($ph)".($this->mysql?' FOR UPDATE':''),$chunk);
+                    if(count($rows)!==count($chunk))$this->error('关联应用已变化，请重新查看删除影响');
+                }
+                if(!hash_equals($this->sourceRemovalImpact($sid,$expectedRevision)['fingerprint'],$expectedFingerprint))$this->error('关联应用已变化，请重新查看删除影响');
+                if($impact['delete_ids'])$this->markDeletedInTransaction($impact['delete_ids']);
+                foreach(array_chunk($impact['delete_ids'],200) as $chunk){
+                    $ph=implode(',',array_fill(0,count($chunk),'?'));
+                    if($this->query("DELETE FROM {$this->appsTable} WHERE id IN ($ph)",$chunk)->rowCount()!==count($chunk))$this->error('应用删除未完整执行，本次操作已撤销');
+                }
+            }
             $this->multiForgetSource($sid);
             $this->saveCdn($sid,self::CDN_DEFAULT);
+            $this->saveUdid($sid,self::UDID_DEFAULT);
             if($this->hasPrices())$this->query("DELETE FROM {$this->pricesTable} WHERE source_id=?",[$sid]);
             $this->query("DELETE FROM {$this->itemTable} WHERE source_id=?",[$sid]);
             $this->query("DELETE FROM {$this->sourcesTable} WHERE id=?",[$sid]);
-            return ['removed_items'=>(int)$row['removed_items'],'unlinked_apps'=>(int)$row['unlinked_apps']];
+            $result=['removed_items'=>(int)$row['removed_items'],'unlinked_apps'=>(int)$row['unlinked_apps']];
+            if($deleteApps){
+                $result+=['deleted_apps'=>$impact['delete_apps'],'retained_shared'=>$impact['shared_apps']];
+                if($this->hasMulti())$this->multiLog('源 #'.$sid.' 同时删除本地 App '.$impact['delete_apps'].' 项，保留共享 App '.$impact['shared_apps'].' 项');
+            }
+            return $result;
         });
     }
-    public function addSource(string $name,string $url,string $policy,string $pricing='free',?array $multi=null,?array $cdn=null):int {
+    public function addSource(string $name,string $url,string $policy,string $pricing='free',?array $multi=null,?array $cdn=null,?array $udid=null):int {
         $this->meta($name,$policy); $url=trim($url);
         $this->validatePrice($pricing);
         $cdn=$this->normalizeCdn($cdn,$url);
-        $apps=$this->document($url);
+        $udid=$udid===null?null:self::udidOptions($udid);
+        $apps=$this->document($url,$udid);
         $multi=$this->prepareMultiSource($multi);
         $this->ensureCdn($cdn);
+        $this->ensureUdid($udid);
         if($pricing!=='free')$this->ensurePrices();
-        return $this->tx(function()use($name,$url,$policy,$apps,$pricing,$multi,$cdn){
+        return $this->tx(function()use($name,$url,$policy,$apps,$pricing,$multi,$cdn,$udid){
             $hash=hash('sha256',$url);
             $this->availableUrl($url);
             $this->query("INSERT INTO {$this->sourcesTable} (name,url,url_hash,policy) VALUES(?,?,?,?)",[trim($name),$url,$hash,$policy]);
             $id=(int)$this->db->lastInsertId();
             $this->saveCdn($id,$cdn);
+            $this->saveUdid($id,$udid);
             if($pricing!=='free')$this->savePrice($id,0,$pricing,null);
             if($multi!==null)$this->writeMultiSource($id,$multi);
             $this->ingest($this->source($id),$apps);return $id;
         });
     }
-    public function updateSource(int $id,string $name,string $policy,bool $enabled,?string $pricing=null,?int $expectedRevision=null,?array $multi=null,?array $cdn=null):void {
+    public function updateSource(int $id,string $name,string $policy,bool $enabled,?string $pricing=null,?int $expectedRevision=null,?array $multi=null,?array $cdn=null,?array $udid=null):void {
         $this->meta($name,$policy);
         if($pricing!==null)$this->validatePrice($pricing);
-        if($cdn!==null){
+        if($cdn!==null || $udid!==null){
             $source=$expectedRevision===null?$this->source($id):$this->checkedSource($id,$expectedRevision);
             $cdn=$this->normalizeCdn($cdn,$source['url']);
+            if($udid!==null)$udid=self::udidOptions(array_replace($this->sourceUdid($id),$udid));
         }elseif($expectedRevision!==null)$this->checkedSource($id,$expectedRevision);
         if($pricing!==null && $pricing!=='free')$this->ensurePrices();
         $multi=$this->prepareMultiSource($multi);
         $this->ensureCdn($cdn);
-        $this->tx(function()use($id,$name,$policy,$enabled,$pricing,$expectedRevision,$multi,$cdn){
+        $this->ensureUdid($udid);
+        $this->tx(function()use($id,$name,$policy,$enabled,$pricing,$expectedRevision,$multi,$cdn,$udid){
             $current=$expectedRevision===null?$this->source($id):$this->checkedSource($id,$expectedRevision);
             $this->saveCdn($id,$this->normalizeCdn($cdn,$current['url']));
+            $this->saveUdid($id,$udid);
             if($multi!==null)$this->writeMultiSource($id,$multi);
             if(!$enabled && ($multi===null || !empty($multi['probe'])))$this->clearSourceRecovery($id);
             if($pricing!==null && ($this->priceRules($id,[])[0]['pricing']??'free')!==$pricing){
@@ -506,13 +653,31 @@ final class XgpSubscriptionEngine {
             $this->query("UPDATE {$this->sourcesTable} SET name=?,policy=?,enabled=?,revision=revision+1 WHERE id=?",[trim($name),$policy,(int)$enabled,$id]);
         });
     }
-    public function items(int $id,string $state='',string $search='',int $page=1,int $limit=40):array {
+    private function itemFilter(int $id,string $state,string $search):array {
         $where='source_id=?'; $args=[$id];
         if($state!==''){
             if(!in_array($state,['pending','subscribed','excluded'],true))$this->error('无效筛选');
             $where.=' AND state=?';$args[]=$state;
         }
         if(trim($search)!==''){$where.=" AND (name LIKE ? ESCAPE '!' OR bundle LIKE ? ESCAPE '!')"; $p='%'.strtr(trim($search),['!'=>'!!','%'=>'!%','_'=>'!_']).'%';$args[]=$p;$args[]=$p;}
+        return [$where,$args];
+    }
+    /** Resolve the same filter as the paginated catalog, bound to its displayed revision/count. */
+    public function matchingItemIds(int $sid,string $state,string $search,int $revision,int $expectedCount,bool $presentOnly=false):array {
+        $this->checkedSource($sid,$revision);
+        [$where,$args]=$this->itemFilter($sid,$state,$search);
+        $rows=$this->all("SELECT id,present FROM {$this->itemTable} WHERE $where ORDER BY id LIMIT ".(ALT_SYNC_MAX_APPS+1),$args);
+        if(!$rows || count($rows)>ALT_SYNC_MAX_APPS || count($rows)!==$expectedCount)$this->error('筛选结果已变化或超出批量上限，请刷新后重新全选');
+        $this->checkedSource($sid,$revision);
+        $ids=[];$skipped=0;
+        foreach($rows as $row){
+            if($presentOnly && !(int)$row['present']){++$skipped;continue;}
+            $ids[]=(int)$row['id'];
+        }
+        return ['ids'=>$ids,'skipped'=>$skipped];
+    }
+    public function items(int $id,string $state='',string $search='',int $page=1,int $limit=40):array {
+        [$where,$args]=$this->itemFilter($id,$state,$search);
         $limit=max(1,min(200,$limit));$offset=(max(1,min(1000000,$page))-1)*$limit;
         $total=(int)$this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where",$args);
         $rows=$this->all("SELECT id,bundle,name,version,state,present,local_app_id,issue,payload,
@@ -539,25 +704,27 @@ final class XgpSubscriptionEngine {
         $this->ensurePrices();
         return $this->tx(function()use($sid,$ids,$pricing,$expectedRevision){
             $this->checkedSource($sid,$expectedRevision);
-            $ph=implode(',',array_fill(0,count($ids),'?'));
             $lock=$this->mysql?' FOR UPDATE':'';
-            $rows=$this->all("SELECT id,state,local_app_id,payload FROM {$this->itemTable}
-                WHERE source_id=? AND id IN ($ph) ORDER BY id".$lock,array_merge([$sid],$ids));
-            if(count($rows)!==count($ids))$this->error('选择的条目不属于当前源，请刷新');
             $mode=$pricing==='inherit'?($this->priceRules($sid,[])[0]['pricing']??'free'):$pricing;
             $linked=0;
-            foreach($rows as $row){
-                $target=null;
-                if($row['state']==='subscribed' && $row['local_app_id']!==null){
-                    $appId=(int)$row['local_app_id'];
-                    $old=$this->value("SELECT bt2b FROM {$this->appsTable} WHERE id=?".$lock,[$appId]);
-                    if($old===false)$this->error('已关联的应用不存在，请刷新后重试');
-                    $current=(string)$old==='1'?'1':'0';
-                    $target=$this->resolveLock($mode,json_decode($row['payload'],true,512,JSON_THROW_ON_ERROR),$current);
-                    if($current!==$target)$this->query("UPDATE {$this->appsTable} SET bt2b=? WHERE id=?",[$target,$appId]);
-                    ++$linked;
+            foreach(array_chunk($ids,200) as $chunk){
+                $ph=implode(',',array_fill(0,count($chunk),'?'));
+                $rows=$this->all("SELECT id,state,local_app_id,payload FROM {$this->itemTable}
+                    WHERE source_id=? AND id IN ($ph) ORDER BY id".$lock,array_merge([$sid],$chunk));
+                if(count($rows)!==count($chunk))$this->error('选择的条目不属于当前源，请刷新');
+                foreach($rows as $row){
+                    $target=null;
+                    if($row['state']==='subscribed' && $row['local_app_id']!==null){
+                        $appId=(int)$row['local_app_id'];
+                        $old=$this->value("SELECT bt2b FROM {$this->appsTable} WHERE id=?".$lock,[$appId]);
+                        if($old===false)$this->error('已关联的应用不存在，请刷新后重试');
+                        $current=(string)$old==='1'?'1':'0';
+                        $target=$this->resolveLock($mode,json_decode($row['payload'],true,512,JSON_THROW_ON_ERROR),$current);
+                        if($current!==$target)$this->query("UPDATE {$this->appsTable} SET bt2b=? WHERE id=?",[$target,$appId]);
+                        ++$linked;
+                    }
+                    $this->savePrice($sid,(int)$row['id'],$pricing,$target);
                 }
-                $this->savePrice($sid,(int)$row['id'],$pricing,$target);
             }
             $this->query("UPDATE {$this->sourcesTable} SET revision=revision+1 WHERE id=?",[$sid]);
             return ['count'=>count($ids),'linked'=>$linked];
@@ -617,7 +784,7 @@ final class XgpSubscriptionEngine {
                 // An apparent rename or change of identity method needs a
                 // human choice, not a second auto-import or a guessed mapping.
                 $nameKey=$this->nameKey($args[0]);
-                $uncertain=isset($missingFallback[$nameKey]) ||
+                $uncertain=strpos($key,'@version:')===0 || isset($missingFallback[$nameKey]) ||
                     (isset($a['source_key']) && ($lostNameKey || isset($missingNames[$nameKey])));
                 $state=$uncertain||isset($deleted[$key])?'pending':$newState;
                 $this->query("INSERT INTO {$this->itemTable} (name,version,payload,source_id,bundle,state) VALUES(?,?,?,?,?,?)",array_merge($args,[$sid,$key,$state]));
@@ -701,27 +868,28 @@ final class XgpSubscriptionEngine {
         }
     }
     private function checkedIds(array $ids):array {
-        if(!$ids||count($ids)>200)$this->error('请选择 1 至 200 条有效记录');
+        if(!$ids||count($ids)>ALT_SYNC_MAX_APPS)$this->error('请选择 1 至 '.number_format(ALT_SYNC_MAX_APPS).' 条有效记录');
         foreach($ids as $id)if((!is_string($id)&&!is_int($id))||!ctype_digit((string)$id)||(int)$id<1||(string)(int)$id!==(string)$id)$this->error('无效的目录记录');
         return array_values(array_unique(array_map('intval',$ids)));
     }
-    public function setItems(int $sid,array $ids,string $state):array {
+    public function setItems(int $sid,array $ids,string $state,?int $expectedRevision=null):array {
         if(!in_array($state,['subscribed','excluded'],true))$this->error('无效的订阅状态');
         $ids=$this->checkedIds($ids);
-        return $this->tx(function()use($sid,$ids,$state){
-            $s=$this->source($sid);
-            $ph=implode(',',array_fill(0,count($ids),'?')); $args=array_merge([$sid],$ids);
-            $where="source_id=? AND id IN ($ph)";
-            if((int)$this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where",$args)!==count($ids))$this->error('选择的条目不属于当前源，请刷新');
-            if($state==='subscribed' && (!$s['enabled'] || $this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where AND present=0",$args)))$this->error('请先启用此源，并仅选择上游仍存在的应用');
-            // A source-only identity has no global marker to rediscover on
-            // resubscribe. Reserve its link, but never refresh an excluded item.
-            if($state==='excluded' && $this->hasMulti()){
-                $this->query("UPDATE {$this->mt('apps')} SET locked_item=0 WHERE locked_item IN ($ph)",$ids);
-                $this->query("UPDATE {$this->mt('apps')} SET active_item=0,active_url_hash='' WHERE active_item IN ($ph)",$ids);
+        return $this->tx(function()use($sid,$ids,$state,$expectedRevision){
+            $s=$expectedRevision===null?$this->source($sid):$this->checkedSource($sid,$expectedRevision);
+            foreach(array_chunk($ids,200) as $chunk){
+                $ph=implode(',',array_fill(0,count($chunk),'?')); $args=array_merge([$sid],$chunk);
+                $where="source_id=? AND id IN ($ph)";
+                if((int)$this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where",$args)!==count($chunk))$this->error('选择的条目不属于当前源，请刷新');
+                if($state==='subscribed' && (!$s['enabled'] || $this->value("SELECT COUNT(*) FROM {$this->itemTable} WHERE $where AND present=0",$args)))$this->error('请先启用此源，并仅选择上游仍存在的应用');
+                // Keep every chunk in the same transaction; a late failure rolls back the whole selection.
+                if($state==='excluded' && $this->hasMulti()){
+                    $this->query("UPDATE {$this->mt('apps')} SET locked_item=0 WHERE locked_item IN ($ph)",$chunk);
+                    $this->query("UPDATE {$this->mt('apps')} SET active_item=0,active_url_hash='' WHERE active_item IN ($ph)",$chunk);
+                }
+                $unlink=$state==='excluded'?",local_app_id=CASE WHEN bundle LIKE '@%' THEN local_app_id ELSE NULL END":'';
+                $this->query("UPDATE {$this->itemTable} SET state=?,issue=''".$unlink." WHERE $where",array_merge([$state],$args));
             }
-            $unlink=$state==='excluded'?",local_app_id=CASE WHEN bundle LIKE '@%' THEN local_app_id ELSE NULL END":'';
-            $this->query("UPDATE {$this->itemTable} SET state=?,issue=''".$unlink." WHERE $where",array_merge([$state],$args));
             $sum=$this->summary();
             if($state==='subscribed' && !$this->multiSettings()['enabled'])$this->applyIds($sid,$ids,$sum);
             $this->query("UPDATE {$this->sourcesTable} SET revision=revision+1 WHERE id=?",[$sid]);
@@ -732,7 +900,7 @@ final class XgpSubscriptionEngine {
         $s=$this->source($sid);
         if(!$s['enabled'])$this->error('此源已暂停');
         try{
-            $doc=$this->document($s['url']);
+            $doc=$this->document($s['url'],$this->sourceUdid($sid));
             return $this->tx(function()use($sid,$s,$doc){
                 $current=$this->source($sid);
                 if(!$current['enabled'] || $current['revision']!=$s['revision'])$this->error('抓取期间源已更新，请刷新后重试');

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/normalize.php';
 
 // Fetch metadata only. Pin each TLS connection to a vetted public IPv4 address;
 // do not delegate DNS or redirects to a proxy. Never fetch application binaries.
@@ -25,6 +26,13 @@ function xgpFeedHost(string $url): string {
     if (strlen($host) > 253 || !preg_match('~\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\z~D', $host)
         || preg_match('~(?:^|\.)(?:local|localhost|internal|home|lan)$~', $host)) throw new RuntimeException('源需要使用公网 HTTPS 域名。');
     return $host;
+}
+function xgpFeedDecode(string $body):array {
+    if(substr($body,0,3)==="\xEF\xBB\xBF")$body=substr($body,3);
+    $doc=json_decode($body,true,64,JSON_THROW_ON_ERROR);
+    if(!is_array($doc) || !isset($doc['apps']) || !is_array($doc['apps']) || count($doc['apps'])>ALT_SYNC_MAX_APPS)
+        throw new RuntimeException('不是兼容的软件源，或应用数超过 '.number_format(ALT_SYNC_MAX_APPS).' 项上限。');
+    return $doc;
 }
 if(!function_exists('xgpFetchFeed')){
 function xgpFetchFeed(string $url): array {
@@ -62,10 +70,7 @@ function xgpFetchFeed(string $url): array {
             $url=$location; continue;
         }
         if ($code!==200) throw new RuntimeException('源返回 HTTP '.$code.'。');
-        if(substr($body,0,3)==="\xEF\xBB\xBF")$body=substr($body,3);
-        $doc=json_decode($body,true,64,JSON_THROW_ON_ERROR);
-        if (!is_array($doc) || !isset($doc['apps']) || !is_array($doc['apps']) || count($doc['apps'])>12000) throw new RuntimeException('不是兼容的软件源，或应用数超过上限。');
-        return $doc;
+        return xgpFeedDecode($body);
     }
     throw new RuntimeException('无法获取源。');
 }

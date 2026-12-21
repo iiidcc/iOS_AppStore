@@ -207,7 +207,7 @@ trait XgpMultiHealth {
     }
 
     private function scanMatches(string $scope,int $sid,array $item,string $hash,array $history):bool {
-        if($scope==='all')return true;
+        if($scope==='all' || $scope==='selected')return true;
         if($scope==='source')return (int)$item['source_id']===$sid;
         $health=$history[$item['id']][$hash]['health']??'pending';
         if($scope==='pending')return $health==='pending';
@@ -220,8 +220,9 @@ trait XgpMultiHealth {
      * Only the server stores the job. Its queue contains digests and signed item
      * IDs, never URLs. No lease, log entry, outbound request or application write.
      */
-    public function startMultiScan(string $scope,int $sid=0):array {
-        if(!in_array($scope,['all','source','issues','pending'],true))$this->error('请选择有效的检测范围');
+    public function startMultiScan(string $scope,int $sid=0,array $ids=[]):array {
+        if(!in_array($scope,['all','source','issues','pending','selected'],true))$this->error('请选择有效的检测范围');
+        $only=$scope==='selected'?array_fill_keys($ids,true):[];
         $cfg=$this->multiSettings();
         if(!$cfg['enabled'] || !$cfg['checks'])$this->error('请先开启多源聚合和下载地址检测总开关');
         $sources=$this->multiSources();
@@ -234,12 +235,12 @@ trait XgpMultiHealth {
         $history=$this->probeHistory();
         // Count disabled and manually hidden items as skipped, not failed.
         foreach($items as $key=>$r){
-            if(!isset($targets[$key]) && $this->scanMatches($scope,$sid,$r,$r['hash'],$history)){
+            if(($scope!=='selected' || isset($only[$r['id']])) && !isset($targets[$key]) && $this->scanMatches($scope,$sid,$r,$r['hash'],$history)){
                 ++$job['total'];++$job['skipped'];
             }
         }
         foreach($targets as $key=>$t){
-            if(!$this->scanMatches($scope,$sid,$items[$t['item']],$t['hash'],$history))continue;
+            if(($scope==='selected' && !isset($only[$t['item']])) || !$this->scanMatches($scope,$sid,$items[$t['item']],$t['hash'],$history))continue;
             ++$job['total'];
             $digest=$this->probeKey($t['url']);
             if(isset($blocked[$digest]))++$job['skipped'];
@@ -252,21 +253,23 @@ trait XgpMultiHealth {
 
     /** One request per distinct destination. Scope limits writes, never the
      * shared-address veto, active leases or server backoff on a matching URL. */
-    private function scanClaims(array $job,array $chunk,array $cfg,array $sources,callable $fresh):array {
+    private function scanClaims(array $job,array $chunk,array $cfg,array $sources,callable $fresh,bool $wait=false):array {
         [$items,$targets,$blocked]=$this->probeInventory($cfg,$sources);
         $matches=[];
         foreach($targets as $key=>$t){
             $digest=$this->probeKey($t['url']);
             if(isset($chunk[$digest]) && !isset($blocked[$digest]))$matches[$digest][$key]=$t;
         }
-        $selected=$this->tx(function()use($job,$chunk,$cfg,$items,$matches,$fresh){
+        $deferred=[];
+        $selected=$this->tx(function()use($job,$chunk,$cfg,$items,$matches,$fresh,$wait,&$deferred){
             if(!$fresh())return [];
             $history=$this->probeHistory();
             $take=[];$now=time();
             foreach($matches as $digest=>$group){
                 foreach($group as $t){
                     $prev=$history[$t['item']][$t['hash']]??[];
-                    if(($prev['checked_at']??0)>=$job['started'] || !$this->probeDue($prev,$cfg,$now,true,!empty($t['recovering'])))continue 2;
+                    if($wait && ($prev['lease']??0)>$now){$deferred[$digest]=true;continue 2;}
+                    if(($prev['checked_at']??0)>=$job['started'] || !$this->probeDue($prev,$cfg,$now,empty($job['automatic']),!empty($t['recovering'])))continue 2;
                 }
                 $primary=null;
                 foreach($chunk[$digest] as $key){
@@ -282,7 +285,7 @@ trait XgpMultiHealth {
             }
             return $take;
         });
-        return [$selected,$blocked];
+        return [$selected,$blocked,$deferred];
     }
 
     private function stopMultiScan(array $job):array {
@@ -294,20 +297,27 @@ trait XgpMultiHealth {
     }
 
     /** Consume at most one bounded batch. No catalog refresh or source changes. */
-    public function stepMultiScan(array $job):array {
+    public function stepMultiScan(array $job,bool $publish=false,?callable $valid=null):array {
         if(!empty($job['finished']))return $job;
         if(empty($job['queue']) || !is_array($job['queue']))$this->error('检测任务已失效，请重新开始');
         $cfg=$this->multiSettings();
         if(!$cfg['enabled'] || !$cfg['checks'] || $cfg['revision']!==$job['revision'])return $this->stopMultiScan($job);
         $sources=$this->multiSources();
         if($this->probeSnapshot($sources)!==$job['snapshot'])return $this->stopMultiScan($job);
-        $fresh=$this->probeGuard($cfg,$sources);
+        $guard=$this->probeGuard($cfg,$sources);
+        $fresh=static fn():bool=>$guard() && ($valid===null || $valid());
         // Reserve time for all waves within the transport's 25-second budget.
         $size=min($cfg['batch'],$cfg['parallel']*max(1,intdiv(24,$cfg['timeout'])));
         $chunk=array_slice($job['queue'],0,$size,true);
-        [$selected,$blocked]=$this->scanClaims($job,$chunk,$cfg,$sources,$fresh);
+        [$selected,$blocked,$deferred]=$this->scanClaims($job,$chunk,$cfg,$sources,$fresh,$publish);
         $saved=$this->probeBatch($selected,$cfg,$blocked,$fresh);
+        if($publish){
+            $only=[];foreach($chunk as $digest=>$keys)if(!isset($deferred[$digest]))foreach($keys as $key)$only[abs((int)$key)]=true;
+            $sum=$only?$this->tx(function()use($only,$fresh){return $fresh()?$this->applyMulti($only,true):[];}):[];
+            foreach(['created','updated','switched','restored','conflicts'] as $key)$job[$key]=($job[$key]??0)+($sum[$key]??0);
+        }
         foreach($chunk as $digest=>$keys){
+            if(isset($deferred[$digest]))continue;
             unset($job['queue'][$digest]);
             foreach($keys as $key){
                 ++$job['done'];

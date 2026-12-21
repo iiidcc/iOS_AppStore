@@ -125,6 +125,12 @@ final class Probe {
             return null;
         }
         if ($code === 404 || $code === 410) return result('missing', $code, '下载文件不存在');
+        // Some download URLs permit GET but reject HEAD. Verify the file prefix
+        // once, through the same per-hop gate and deadline, before reporting 403.
+        if ($code === 403 && !$this->range) {
+            $this->range = true;
+            return null;
+        }
         if ($code === 401 || $code === 403) return result('uncertain', $code, '下载站限制访问');
         if ($code === 429) return result('uncertain', $code, '下载站限制请求频率');
         if ($this->range) {
