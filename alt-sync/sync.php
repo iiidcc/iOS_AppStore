@@ -136,6 +136,7 @@ function alt_nh_main(array $args): int
         }
         try{
             $info=$subscriptions->refresh((int)$s['id']);
+            $subscriptions->queueMultiSource((int)$s['id']);
             $reports[]=['source_id'=>(int)$s['id']]+$info;
             if($info['conflicts'])$errors++;
         }catch(Throwable $err){$reports[]=['source_id'=>(int)$s['id'],'error'=>true]; $errors++;}
