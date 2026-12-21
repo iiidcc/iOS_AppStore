@@ -500,7 +500,7 @@ function returnUnauthorizedSource($siteConfig, $deviceId = 'unknown') {
     
     // 关闭搬运防护时，返回正常应用列表（付费应用无下载链接）
     // 获取应用列表
-    $apps = $db->fetchAll("SELECT id, name, nickname, type, image, keywords, bt1a, bt1b, bt2a, bt2b, flag, updatetime FROM " . $db->getTable('category') . " WHERE status = 'normal' ORDER BY weigh DESC, id DESC LIMIT 200");
+    $apps = $db->fetchAll("SELECT id, name, nickname, type, image, keywords, bt1a, bt1b, bt2a, bt2b, flag, updatetime FROM " . $db->getTable('category') . " WHERE status = 'normal' ORDER BY weigh DESC, id DESC");
     
     // An empty visible catalog must stay empty; never include hidden applications.
     
@@ -665,7 +665,7 @@ function handleUnlock($db, $kcode, $udid, $deviceId, $siteConfig) {
 function returnUnlockedSource($db, $siteConfig, $udid, $deviceId) {
     $downloadContext = xgpDownloadContext($db, $udid, $siteConfig);
     // 获取所有应用
-    $apps = $db->fetchAll("SELECT id, name, nickname, type, image, keywords, bt1a, bt1b, bt2a, bt2b, flag, updatetime FROM " . $db->getTable('category') . " WHERE status = 'normal' ORDER BY weigh DESC, id DESC LIMIT 200");
+    $apps = $db->fetchAll("SELECT id, name, nickname, type, image, keywords, bt1a, bt1b, bt2a, bt2b, flag, updatetime FROM " . $db->getTable('category') . " WHERE status = 'normal' ORDER BY weigh DESC, id DESC");
     
     // An empty visible catalog must stay empty; never include hidden applications.
     

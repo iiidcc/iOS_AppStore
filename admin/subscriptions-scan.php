@@ -3,6 +3,8 @@
 if(!function_exists('xgps_form_fields')){http_response_code(404);exit;}
 
 function xgps_scan_current():?array {
+    global $engine;
+    if($engine && ($saved=$engine->multiTask()))return $saved;
     $run=$_SESSION['xgp_link_scan']??null;
     if(!$run || $run['at']<time()-3600){
         unset($_SESSION['xgp_link_scan']);
@@ -12,8 +14,8 @@ function xgps_scan_current():?array {
 }
 function xgps_scan_summary(?array $run):?array {
     if(!$run)return null;
-    $keys=['scope','sid','total','done','ok','missing','retry','uncertain','skipped','finished','stopped'];
-    return ['id'=>$run['id'],'seq'=>$run['seq'],'state'=>$run['state']]
+    $keys=['scope','sid','total','done','ok','missing','retry','uncertain','skipped','finished','stopped','created','updated','switched','restored','conflicts'];
+    return ['id'=>$run['id'],'seq'=>$run['seq'],'state'=>$run['state'],'background'=>$run['background']??false,'error'=>$run['error']??'']
         +array_intersect_key($run['job'],array_flip($keys));
 }
 function xgps_scan_request($engine,bool $installed):void {
@@ -23,32 +25,23 @@ function xgps_scan_request($engine,bool $installed):void {
         if(!$installed)throw new XgpsFormException('请先启用订阅源管理。');
         $cmd=xgps_scalar($_POST,'command');
         if($cmd==='start'){
-            if($run && in_array($run['state'],['active','paused'],true))throw new XgpsFormException('已有检测任务，请继续或取消后再开始。');
-            $scope=xgps_scalar($_POST,'scope');
-            $sid=xgps_id($_POST['source_id']??0);
-            $job=$engine->startMultiScan($scope,$sid);
-            $run=['id'=>bin2hex(random_bytes(12)),'seq'=>0,'state'=>$job['finished']?'done':'active','job'=>$job];
+            $run=$engine->startMultiTask(xgps_scalar($_POST,'scope'),xgps_id($_POST['source_id']??0));
+            unset($_SESSION['xgp_link_scan']);
         }else{
-            // Never accept target IDs, URLs, progress or queue data from the browser.
-            if(!$run || !hash_equals($run['id'],xgps_scalar($_POST,'run_id')) ||
-               $run['seq']!==xgps_revision($_POST['seq']??null))throw new XgpsFormException('进度已变化，请刷新页面查看当前任务。');
-            if(!in_array($run['state'],['active','paused'],true))throw new XgpsFormException('这次检测已经结束。');
-            if($cmd==='cancel'){
-                $run['state']='cancelled';
-                $run['job']=xgps_scan_summary($run);
-            }elseif($cmd==='pause'){
-                $run['state']='paused';
-            }elseif($cmd==='resume'){
-                $run['state']='active';
-            }elseif($cmd==='step' && $run['state']==='active'){
-                // One bounded batch per POST. PHP serializes requests on the same admin session.
-                $run['job']=$engine->stepMultiScan($run['job']);
-                if($run['job']['finished'])$run['state']='done';
-            }else throw new XgpsFormException('检测指令无效或任务已暂停。');
-            ++$run['seq'];
+            if(!$engine->multiTask() && $run && $cmd!=='status'){
+                if(!hash_equals($run['id'],xgps_scalar($_POST,'run_id')))throw new XgpsFormException('任务已变化，请刷新后查看。');
+                $run=$engine->adoptMultiTask($run);unset($_SESSION['xgp_link_scan']);
+            }
+            if($cmd==='step' && (!$run || !hash_equals($run['id'],xgps_scalar($_POST,'run_id'))))throw new XgpsFormException('任务已变化，请刷新后查看。');
+            if(in_array($cmd,['pause','resume','cancel'],true))$run=$engine->controlMultiTask(xgps_scalar($_POST,'run_id'),$cmd);
+            elseif(!in_array($cmd,['step','status'],true))throw new XgpsFormException('无效的任务操作。');
         }
-        $run['at']=time();
-        $_SESSION['xgp_link_scan']=$run;
+        if($cmd!=='status' && $run && $run['state']==='active'){
+            // Native worker when supported, bounded browser fallback otherwise.
+            // The task lease prevents overlap with the resident CLI consumer.
+            if(!$engine->kickMultiWorker())$engine->workMultiTask(0);
+        }
+        $run=$engine->multiTask()??$run;
         echo json_encode(['progress'=>xgps_scan_summary($run)],JSON_THROW_ON_ERROR);
     }catch(Throwable $e){
         http_response_code(409);
@@ -95,9 +88,9 @@ function xgps_scan_panel(array $view,array $cfg,array $sources):void {
 </style>
 <section id="xl-panel" class="xs-panel xl-panel" data-csrf="<?=xgps_h($_SESSION['csrf_token'])?>" data-progress="<?=xgps_h(json_encode($summary))?>">
 <div class="xl-title"><div>
-<h3>下载地址检测 <span class="xm-pill <?=$reason?'':'on'?>"><?=$reason?'未开启':$active.' 个源可检测'?></span></h3>
+<h3>自动检测与入库 <span class="xm-pill <?=$reason?'':'on'?>"><?=$reason?'未开启':$active.' 个源可检测'?></span></h3>
 <p class="xs-muted"><?php if($reason): ?><?=xgps_h($reason)?> · <a class="xs-link" href="?tab=multi&amp;per_page=<?=$size?>">前往设置 →</a>
-<?php else: ?>跨页检查已订阅应用，跳过关闭检测的源。只记录结果，不切源或下架。<?php endif; ?></p>
+<?php else: ?>保存订阅后自动分批检测，通过的应用逐批聚合入库。异常和冲突保留待处理，人工禁用的应用不自动上架。<?php endif; ?></p>
 </div>
 <div class="xl-commands">
 <?php foreach(['all'=>'一键检测全部','issues'=>'仅检测异常','pending'=>'检测剩余链接'] as $mode=>$title): ?>
@@ -114,6 +107,7 @@ function xgps_scan_panel(array $view,array $cfg,array $sources):void {
 <progress id="xl-progress" max="100" value="0" aria-label="下载地址检测进度"></progress>
 <div class="xl-counts"><?php foreach(['ok'=>'正常','missing'=>'已失效','retry'=>'待复查','uncertain'=>'待核实','skipped'=>'已跳过'] as $k=>$title): ?>
 <span><?=$title?><b data-stat="<?=$k?>">0</b></span><?php endforeach; ?></div>
+<p class="xs-muted">本次入库：新增 <b data-stat="created">0</b> · 更新 <b data-stat="updated">0</b> · 恢复上架 <b data-stat="restored">0</b> · 关联冲突 <b data-stat="conflicts">0</b></p>
 <p class="xs-muted" id="xl-hint"></p>
 </div>
 <p class="xs-issue" id="xl-error" role="alert" hidden></p>
@@ -124,7 +118,7 @@ document.addEventListener('DOMContentLoaded',function(){
         bar=document.getElementById('xl-progress'), pause=document.getElementById('xl-pause'),
         cancel=document.getElementById('xl-cancel'), hint=document.getElementById('xl-hint'),
         error=document.getElementById('xl-error'), starters=Array.from(document.querySelectorAll('button[data-scan]'));
-    const scopes={all:'全部链接',source:'单源检测',issues:'异常链接',pending:'未检测链接'};
+    const scopes={all:'全部链接',source:'单源处理',issues:'异常链接',pending:'未检测链接',selected:'订阅应用自动处理'};
     const off=new Set(starters.filter(b=>b.disabled));
     let task=JSON.parse(panel.dataset.progress), driving=false, busy=false, pending='', timer;
     function render(){
@@ -135,17 +129,17 @@ document.addEventListener('DOMContentLoaded',function(){
         let title=task.scope==='source'?'订阅源 #'+task.sid:scopes[task.scope];
         let status=task.stopped?'已停止':task.state==='cancelled'?'已取消':task.state==='done'?'已完成':driving?'检测中':task.state==='paused'?'已暂停':'待继续';
         if(pending)status=pending==='pause'?'本批完成后暂停':'本批完成后取消';
-        const percent=task.total?Math.floor(task.done*100/task.total):100;
+        const percent=task.total?Math.floor(task.done*1000/task.total)/10:100;
         label.textContent=title+' · '+status+'　'+task.done+' / '+task.total+'（'+percent+'%）';
         bar.value=percent;
-        panel.querySelectorAll('[data-stat]').forEach(n=>n.textContent=task[n.dataset.stat]);
+        panel.querySelectorAll('[data-stat]').forEach(n=>n.textContent=task[n.dataset.stat]||0);
         pause.hidden=cancel.hidden=!active;
         pause.disabled=cancel.disabled=!!pending;
         pause.textContent=driving?'暂停检测':'继续检测';
-        hint.textContent=task.stopped?'目录或设置已变化，剩余链接已跳过。请重新开始。':
-            active?'保持此页打开可连续分批检测。离开页面会停止派发新批次，返回后可继续。':
-            task.state==='cancelled'?'已保留完成的结果，不再派发新批次。':
-            !task.total?'没有符合本次范围的链接。':'已跳过关闭、暂停、限频或正在检测的链接。刷新列表可查看最新结果。';
+        hint.textContent=task.error || (task.stopped?'目录或设置已变化，请重新开始。':
+            active?(task.state==='paused'?'任务已暂停，已完成的结果与应用均保留。':task.background?'后台持续处理，关闭页面不影响；返回即可查看进度。':'正在自动处理；后台尚未接续时请保持此页打开。'):
+            task.state==='cancelled'?'已保留完成的结果与入库应用，不再派发新批次。':
+            !task.total?'没有符合本次范围的链接。':'本次处理已结束，符合条件的应用已逐批入库。');
     }
     async function send(command,button){
         if(busy)return;
@@ -183,7 +177,7 @@ document.addEventListener('DOMContentLoaded',function(){
             if(driving)return send(next);
             render();
         }
-        if(driving)timer=setTimeout(()=>send('step'),550);
+        if(driving)timer=setTimeout(()=>send('step'),1500);
     }
     function control(command){
         clearTimeout(timer);
@@ -198,6 +192,10 @@ document.addEventListener('DOMContentLoaded',function(){
     cancel.addEventListener('click',()=>control('cancel'));
     window.addEventListener('pagehide',()=>{clearTimeout(timer);driving=false;});
     window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+    if(task && task.state==='active'){
+        driving=true;
+        timer=setTimeout(()=>send('step'),0);
+    }
     render();
 });
 </script>
