@@ -6,10 +6,18 @@ require_once __DIR__.'/xgp-mail-editor.php';
 require_once __DIR__.'/xgp-mail-otp.php';
 require_once __DIR__.'/xgp-mail-digest.php';
 require_once __DIR__.'/xgp-update-mail.php';
+require_once __DIR__.'/xgp-affiliate-mail.php';
 
 /** System mail has no buyer, order, card, feed URL or SMTP configuration fields. */
 function xgpSystemMailFields(string $scope): array
 {
+    if($scope==='aff_verify')return xgpSystemMailFields('otp');
+    if(isset(XGP_AFF_MAIL_SCOPES[$scope])){
+        $fields=['login'=>$scope==='aff_invite'?'邀请称呼':'推广员登录账号'];
+        if(isset(XGP_AFF_SECURITY_MAIL[$scope]))$fields['password_status']='密码状态';
+        return $fields+['event'=>'事件标题','detail'=>'变动说明','url'=>XGP_AFF_ACTION_BUTTONS[$scope]??(isset(XGP_AFF_ADMIN_MAIL[$scope])?'推广管理':'推广员中心'),
+            'site'=>'站点名称','logo'=>'Logo 地址','date'=>'发生日期','time'=>'发生时间','year'=>'年份'];
+    }
     if ($scope==='update') return xgpUpdateMailFields();
     return match ($scope) {
         'otp'=>['code'=>'验证码（仅正文）','minutes'=>'有效分钟数'],
@@ -20,6 +28,15 @@ function xgpSystemMailFields(string $scope): array
 
 function xgpSystemMailPresets(string $scope): array
 {
+    if($scope==='aff_verify'){
+        $base=xgpSystemMailPresets('otp');
+        foreach($base as $id=>$preset){
+            $base[$id]['subject']='{{site}} · 推广员注册验证码';
+            foreach(['body','text'] as $part)$base[$id][$part]=str_replace('购买卡密、领取卡密或查询订单时验证邮箱','通过邀请链接注册推广员账号',$preset[$part]);
+        }
+        return ['site'=>$base['site'],'classic'=>$base['classic']];
+    }
+    if(isset(XGP_AFF_MAIL_SCOPES[$scope]))return xgpAffMailPresets($scope);
     if ($scope==='update') {
         $site=xgpUpdateMailPreset();
         $classic=<<<'HTML'
@@ -148,6 +165,7 @@ function xgpSystemMailSave($db,string $scope,string $preset,array $copy): void
 /** Only fixed, non-deliverable demonstration data; never issue a code or inspect a feed. */
 function xgpSystemMailPreview($db,string $scope,string $subject,string $body,string $format): array
 {
+    if(isset(XGP_AFF_MAIL_SCOPES[$scope]))return xgpSystemMailRender($scope,compact('subject','body','format'),xgpMailBrand($db),'',xgpAffMailSample($scope));
     if ($scope==='update') return xgpUpdateMailPreview($db,$subject,$body,$format);
     return xgpSystemMailRender($scope,compact('subject','body','format'),xgpMailBrand($db),'246810',
         ['failed'=>2,'alerts'=>3,'hidden'=>1]);
@@ -174,15 +192,28 @@ function xgpSystemMailDigest($db,array $stats): array
 
 function xgpSystemMailRender(string $scope,array $copy,array $brand,#[\SensitiveParameter] string $pin,array $stats): array
 {
-    if (!in_array($scope,['otp','digest'],true)) throw new InvalidArgumentException('请选择有效的系统邮件类型。');
+    if($scope==='aff_verify')return xgpSystemMailRender('otp',$copy,$brand,$pin,[]);
+    if (!isset(XGP_AFF_MAIL_SCOPES[$scope])&&!in_array($scope,['otp','digest'],true)) throw new InvalidArgumentException('请选择有效的系统邮件类型。');
     $otp=$scope==='otp';
     if ($otp && !preg_match('/\A[0-9]{6}\z/',$pin)) throw new InvalidArgumentException('验证码必须为六位数字。');
     $counts=[];
     foreach (['failed','alerts','hidden'] as $key) $counts[$key]=max(0,(int)($stats[$key]??0));
+    $partner=isset(XGP_AFF_MAIL_SCOPES[$scope]);
     $preset=xgpSystemMailPresets($scope)['classic'];
     // Restoring an unedited classic preset also restores its dynamic advice.
     $body=trim(str_replace(["\r\n","\r"],"\n",$copy['body']));
-    if ($copy['format']==='html' && $copy['subject']===$preset['subject'] && $body===$preset['body']) {
+    $setupLabel=empty($stats['legacy'])?(XGP_AFF_ACTION_BUTTONS[$scope]??''):'';
+    if($setupLabel!==''){
+        // Adapt old built-in wording at render time; never overwrite saved editor copies.
+        $body=strtr($body,[
+            '请使用站长单独提供的初始密码登录，并尽快修改密码。'=>'首次使用请点击设置密码，切勿转发本邮件。',
+            '首次登录后，请在推广员中心修改初始密码。'=>'首次使用请点击设置密码，切勿转发本邮件。',
+            '原密码和旧登录状态已失效。如果不是你本人操作，请立即联系站长。'=>'如非本人申请，请忽略本邮件并联系管理员。',
+            '进入推广员中心 &nbsp;→'=>$setupLabel.' &nbsp;→','进入推广员中心 →'=>$setupLabel.' →',
+            '推广员中心：{{url}}'=>$setupLabel.'：{{url}}',
+        ]);
+    }
+    if (!$partner && $copy['format']==='html' && $copy['subject']===$preset['subject'] && $body===$preset['body']) {
         return $otp ? xgpMailOtp($brand,$pin) : xgpDefaultMailDigest($brand,$counts);
     }
     $name=trim((string)preg_replace('/[\p{Cc}\x{2028}\x{2029}]+/u',' ',(string)($brand['site']??'')));
@@ -192,7 +223,8 @@ function xgpSystemMailRender(string $scope,array $copy,array $brand,#[\Sensitive
     $now=time();
     $values=['site'=>$site,'logo'=>$logo,'date'=>date('Y-m-d',$now),'time'=>date('H:i',$now),'year'=>date('Y',$now)];
     // Real digits are inserted only into a validated body, never into URLs or attributes.
-    if ($otp) $values+=['minutes'=>'5','code'=>'{{code}}'];
+    if($partner)$values=xgpAffMailVars($stats,$brand)+$values;
+    elseif ($otp) $values+=['minutes'=>'5','code'=>'{{code}}'];
     else $values+=$counts+['subscriptions_url'=>xgpMailDigestDestination((string)($brand['url']??''),$counts['alerts'] || $counts['hidden'])];
     $vars=[];
     foreach (xgpSystemMailFields($scope) as $key=>$_) $vars['{{'.$key.'}}']=(string)$values[$key];
@@ -206,7 +238,8 @@ function xgpSystemMailRender(string $scope,array $copy,array $brand,#[\Sensitive
     if ($otp && (str_contains($subject,'{{code}}') || substr_count($body,'{{code}}')!==1)) {
         throw new InvalidArgumentException('请在可见正文中保留一次 {{code}}，不要放入主题。');
     }
-    if (!$otp) foreach (['{{failed}}','{{alerts}}','{{hidden}}'] as $field) {
+    if($partner&&(!str_contains($body,'{{event}}')||!str_contains($body,'{{detail}}')))throw new InvalidArgumentException('推广通知正文请保留 {{event}} 和 {{detail}}。');
+    if (!$otp&&!$partner) foreach (['{{failed}}','{{alerts}}','{{hidden}}'] as $field) {
         if (!str_contains($body,$field)) throw new InvalidArgumentException('简报正文请保留 {{failed}}、{{alerts}} 和 {{hidden}} 三项统计。');
     }
     $subject=strtr($subject,$vars);
@@ -215,13 +248,21 @@ function xgpSystemMailRender(string $scope,array $copy,array $brand,#[\Sensitive
     $html=null;
     if ($copy['format']==='html') {
         ['body'=>$body,'html'=>$html]=xgpMailHtml($body,$vars,true);
+        if($setupLabel!==''){
+            // The HTML sanitizer may have added its standard fallback link.
+            $html=str_replace('进入推广员中心 '."\u{a0}".'→',$setupLabel.' '."\u{a0}".'→',$html);
+            $body=str_replace('进入推广员中心 →',$setupLabel.' →',$body);
+        }
     } else {
-        if (!$otp) {
+        if($partner){
+            if(!str_contains($body,'{{url}}'))$body.="\n\n".($setupLabel?: (isset(XGP_AFF_ADMIN_MAIL[$scope])?'推广管理':'推广员中心'))."：{{url}}";
+        } elseif (!$otp) {
             if ($values['subscriptions_url']==='') $body.="\n\n请登录后台，进入「订阅源管理」查看详情。";
             elseif (!str_contains($body,'{{subscriptions_url}}')) $body.="\n\n查看订阅源：{{subscriptions_url}}";
         }
         $body=strtr($body,$vars);
     }
+    if($partner&&(!str_contains($body,$values['event'])||!str_contains($body,$values['detail'])))throw new InvalidArgumentException('请在可见正文中保留事件标题和变动说明。');
     if ($otp) {
         if (substr_count($body,'{{code}}')!==1 || ($html!==null && substr_count($html,'{{code}}')!==1)
             || preg_match('~(?:[a-z][\w.+-]*://|www\.|mailto:|[\w.-]+\.[a-z]{2,}[/#?]|[?&]\w+=|/)\S*\{\{code\}\}|<[^>]*\{\{code\}\}~iu',$body)) {

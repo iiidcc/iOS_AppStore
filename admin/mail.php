@@ -16,9 +16,10 @@ require_once __DIR__ . '/../includes/xgp-mail-system.php';
 
 $db = Database::getInstance();
 $tabs = ['settings'=>'发件设置','template'=>'卡密模板','broadcast'=>'群发通知','queue'=>'发信队列',
-    'otp'=>'验证码','digest'=>'异常简报','update'=>'更新通知'];
+    'otp'=>'验证码','digest'=>'异常简报','update'=>'更新通知','affiliate'=>'推广通知'];
 $testKinds = ['paid'=>'购买卡密','claim'=>'领取卡密','grant'=>'手动发卡','notice'=>'群发通知',
     'otp'=>'邮箱验证码','digest'=>'订阅源同步异常简报','update'=>'站长更新通知'];
+foreach(XGP_AFF_EDITOR_MAIL as $kind=>$title)$testKinds[$kind]=(isset(XGP_AFF_ADMIN_MAIL[$kind])?'管理员 · ':'推广员 · ').$title;
 $states = ['queued'=>'待投递','sending'=>'投递中','sent'=>'已提交','failed'=>'失败','uncertain'=>'结果待核实','skipped'=>'已跳过'];
 $h = static fn($v): string => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $read = static fn(array $src, string $key): string => is_string($src[$key] ?? null) ? $src[$key] : '';
@@ -28,18 +29,22 @@ $testDefault = $read($_GET,'test_scope');
 if (!isset($testKinds[$testDefault])) $testDefault='paid';
 $action = $read($_POST,'action');
 $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
-$system = in_array($tab,['otp','digest','update'],true);
+$partnerMail=$tab==='affiliate';
+$system = $partnerMail || in_array($tab,['otp','digest','update'],true);
 $editor = $system || $tab==='template' || $tab==='broadcast';
 $notice = $tab==='broadcast';
 $scope = $tab==='template' ? $read($_GET,'type') : '';
 if (!in_array($scope,['claim','grant'],true)) $scope='';
 if ($system) $scope=$tab;
+if ($partnerMail) $scope=isset(XGP_AFF_EDITOR_MAIL[$read($_GET,'type')])?$read($_GET,'type'):'aff_new';
+$adminNotice=isset(XGP_AFF_ADMIN_MAIL[$scope]);
 $claim = $scope==='claim';
 $grant = $scope==='grant';
 $testId = $scope ?: ($notice?'notice':'paid');
 $templateName = $testKinds[$testId];
 $restoreSlot='xgp_mail_restore_'.($scope?:$tab);
 $previewCopy=static function(string $subject,string $body,string $format) use ($notice,$scope,$db): array {
+    if(isset(XGP_AFF_EDITOR_MAIL[$scope]))return xgpSystemMailPreview($db,$scope,$subject,$body,$format);
     return match ($scope) {
         'update','digest','otp'=>xgpSystemMailPreview($db,$scope,$subject,$body,$format),
         'grant'=>xgpGrantTemplatePreview($db,$subject,$body,$format),
@@ -54,7 +59,7 @@ $reply = static function (array $data, int $code = 200): void {
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 };
-$target = 'mail.php?tab='.$tab.($tab==='template' && $scope!==''?'&type='.$scope:'');
+$target = 'mail.php?tab='.$tab.(($tab==='template'||$partnerMail) && $scope!==''?'&type='.$scope:'');
 $warning = '';
 $editing = false;
 $alternate = '';
@@ -119,7 +124,12 @@ try {
             if ($tab === 'broadcast') unset($_SESSION['xgp_mail_notice']);
             $previewCopy($subject,$body,$format);
         }
-        if ($tab === 'settings' && $action === 'save') {
+        if ($tab==='settings' && $action==='save-inbox') {
+            $clear=$read($_POST,'clear_inbox')==='1';
+            if(!is_string($_POST['inbox']??null))throw new InvalidArgumentException('请刷新页面后重新填写。');
+            xgpMailSaveAdminInbox($db,$_POST['inbox'],$clear);
+            $message=$clear?'已清除全站默认邮箱，使用默认邮箱的管理员通知将暂停。':'全站默认邮箱已保存，专用邮箱和通知开关保持不变。';
+        } elseif ($tab === 'settings' && $action === 'save') {
             $in = ['enabled'=>$read($_POST, 'enabled') === '1'];
             foreach (['host','mode','username','sender','sender_name'] as $key) $in[$key] = trim($read($_POST,$key));
             $in['port'] = (int)filter_var($read($_POST, 'port'), FILTER_VALIDATE_INT);
@@ -186,6 +196,7 @@ try {
         logOperation('邮件中心', $message);
         redirectAfterPost($target, $message);
     }
+    if($tab==='settings')$inbox=xgpMailAdminInbox($db);
     $ready = !empty($cfg['has_password']);
     $enabled = !empty($cfg['enabled']);
     $restore = $_SESSION[$restoreSlot] ?? null;
@@ -204,7 +215,7 @@ try {
         if ($restore) {
             [$subject,$body,$format,$alternate]=$restore;
         } else {
-            $copy=match ($scope) {
+            $copy=$partnerMail ? xgpSystemMailLoad($db,$scope,$preset) : match ($scope) {
                 'update','digest','otp'=>xgpSystemMailLoad($db,$scope,$preset),
                 'grant'=>xgpGrantTemplateLoad($db,$preset,$source),
                 'claim'=>xgpClaimTemplateLoad($db,$preset,$source),
@@ -266,7 +277,7 @@ renderHeader('邮件中心','mail');
         </div>
         <div class="xm-block">
             <div class="xm-row xm-between"><h3>SMTP 发件服务</h3><span class="xm-pill<?= $ready ? ' xm-good' : '' ?>"><?= $ready ? '已保存授权码' : '尚未配置' ?></span></div>
-            <p>建议先关闭上方开关，保存后向自己的邮箱试发。能收到测试邮件后再开启。</p>
+            <p>建议先关闭上方开关，保存后向自己的邮箱试发。能收到测试邮件后再开启。<a href="#admin-inbox">设置管理员收件邮箱 ↓</a></p>
             <div class="xm-grid xm-top">
                 <label>SMTP 服务器<input class="form-control" name="host" placeholder="如 smtp.qq.com" value="<?= $h($cfg['host']) ?>" required spellcheck="false"></label>
                 <div class="xm-pair">
@@ -281,6 +292,35 @@ renderHeader('邮件中心','mail');
             <div class="xm-row xm-top"><button class="btn btn-primary">保存发件设置</button><small id="xm-dirty" hidden>有未保存的修改，试发前请先保存。</small></div>
         </div>
     </form>
+</section>
+<section class="xm-card" id="admin-inbox" style="scroll-margin-top:76px">
+    <div class="xm-block">
+        <div class="xm-row xm-between">
+            <h3>管理员收件邮箱</h3>
+            <span class="xm-pill<?= $inbox!==''?' xm-good':'' ?>"><?= $inbox!==''?'已设置':'未设置' ?></span>
+        </div>
+        <p>只接收选用「全站默认邮箱」的管理员通知。专用邮箱、通知开关与模板保持独立，不使用发件邮箱或试发地址。</p>
+        <form method="post" class="xm-top" autocomplete="off" id="xm-inbox">
+            <?= csrfField() ?><input type="hidden" name="action" value="save-inbox">
+            <div class="xm-row" style="align-items:flex-end">
+                <label style="flex:1 1 260px">全站默认邮箱
+                    <input type="email" class="form-control" name="inbox" maxlength="254" autocapitalize="off" spellcheck="false"
+                           placeholder="<?= $inbox!==''?'当前：'.$h(xgpMailInboxLabel($inbox)):'输入管理员收件邮箱' ?>"<?= $inbox===''?' required':'' ?>>
+                </label>
+                <button type="submit" class="btn btn-primary">保存收件设置</button>
+            </div>
+            <?php if($inbox!==''): ?>
+            <details class="xm-top"><summary>清除默认邮箱</summary>
+                <label class="xm-check"><input name="clear_inbox" type="checkbox" value="1"> 确认清除并暂停使用默认邮箱的管理员通知，专用邮箱不受影响。</label>
+            </details>
+            <?php endif; ?>
+        </form>
+        <nav class="xm-row xm-top" aria-label="各功能通知设置">
+            <a href="affiliates.php?tab=settings#mail-policy">推广邮件通知 →</a>
+            <a href="subscriptions.php?tab=multi#xm-digest">订阅源异常简报 →</a>
+            <a href="updates.php#xu-settings">新版本提醒 →</a>
+        </nav>
+    </div>
 </section>
 <section class="xm-card">
     <div class="xm-block">
@@ -325,13 +365,14 @@ renderHeader('邮件中心','mail');
     elseif ($system) $fields = xgpSystemMailFields($scope);
     elseif (!$notice) $fields += ['plan'=>'套餐名称','order_no'=>'订单号','amount'=>'支付金额','days'=>'授权时长','card'=>'卡密','paid_at'=>'支付时间'];
     if (!$system) $fields+=['apps_url'=>'应用中心','docs_url'=>'帮助文档','claim_url'=>'领取卡密页','buy_url'=>'购买页','date'=>'当前日期','weekday'=>'星期','time'=>'当前时间','year'=>'年份'];
-    $button = match ($scope) {
+    $button = $partnerMail ? str_replace('访问站点首页',XGP_AFF_ACTION_BUTTONS[$scope]??($adminNotice?'进入推广管理':'进入推广员中心'),xgpMailHomeButton(true)) : match ($scope) {
         'otp'=>'',
         'digest'=>str_replace(['{{url}}','访问站点首页'],['{{subscriptions_url}}','查看订阅源'],xgpMailHomeButton(true)),
         'update'=>xgpUpdateMailButton(),
         'claim','grant'=>str_replace('{{url}}','{{activate_url}}',xgpMailHomeButton()),
         default=>xgpMailHomeButton($notice),
     };
+    if($scope==='aff_verify')$button='';
     $review = $notice && $confirm && $draft;
     $displayPreview = static function(array $rendered) use ($h): void { ?>
         <div class="xm-preview">
@@ -349,14 +390,32 @@ renderHeader('邮件中心','mail');
 <?php if ($confirm && !$draft): ?><p class="xm-callout">上一次预览已失效，请重新填写并预览。</p><?php endif; ?>
 <?php elseif ($system): ?>
 <section class="xm-card xm-block">
-    <?php if ($scope==='otp'): ?>
+    <?php if ($partnerMail): ?>
+    <div class="xm-row xm-between"><h3><?= $h($templateName) ?></h3><a href="affiliates.php?tab=settings#mail-policy">通知开关与收件邮箱 →</a></div>
+    <?php foreach(['管理员收件'=>XGP_AFF_ADMIN_MAIL,'推广员收件'=>XGP_AFF_SECURITY_MAIL+XGP_AFF_INVITE_MAIL+XGP_AFF_VERIFY_MAIL+XGP_AFF_BUSINESS_MAIL] as $role=>$types): ?>
+    <strong><?= $role ?></strong>
+    <nav class="xm-tabs" aria-label="<?= $role ?>">
+        <?php foreach($types as $kind=>$title): ?>
+        <a href="mail.php?tab=affiliate&amp;type=<?= $h($kind) ?>"<?= $scope===$kind?' aria-current="page"':'' ?>><?= $h($title) ?></a>
+        <?php endforeach; ?>
+    </nav>
+    <?php endforeach; ?>
+    <?php if($scope==='aff_verify'): ?>
+    <p>仅用于可复制邀请链接的注册邮箱验证，不验证买家身份，不加入买家名单。示例验证码无效。</p>
+    <?php elseif($scope==='aff_invite'): ?>
+    <p>用于指定邮箱邀请。有效期由管理员创建邀请时选择。注册成功后链接失效，预览与试发不能注册。</p>
+    <?php elseif(isset(XGP_AFF_SETUP_BUTTONS[$scope])): ?>
+    <p>仅发送至推广员登记邮箱。正式发信时附上一次性设置密码链接，30 分钟内有效，重新发送后旧链接失效。预览与试发不生成有效链接。</p>
+    <?php elseif($scope==='aff_change'): ?><p>仅通知推广员本人改密结果，不附带重置链接。</p>
+    <?php else: ?><p><?= $adminNotice?'发送到推广设置中的管理员邮箱，按钮进入后台。':'仅发送给对应推广员，按钮进入推广员中心。' ?>各模板独立保存。预览使用示例数据，不包含密码、卡密或收款资料。</p><?php endif; ?>
+    <?php elseif ($scope==='otp'): ?>
     <div class="xm-row xm-between"><h3>邮箱验证码</h3><a href="mail.php?tab=settings&amp;test_scope=otp#xm-test">试发使用中的模板 →</a></div>
     <p>用于购买、领取和查单时的邮箱验证。预览和试发仅使用示例验证码，不能用于验证。</p>
     <?php elseif ($scope==='digest'): ?>
-    <div class="xm-row xm-between"><h3>订阅源同步异常简报</h3><a href="subscriptions.php?tab=multi">设置管理员通知邮箱 →</a></div>
+    <div class="xm-row xm-between"><h3>订阅源同步异常简报</h3><a href="subscriptions.php?tab=multi#xm-digest">通知开关与收件邮箱 →</a></div>
     <p>定时同步发现异常时发送给指定管理员，24 小时内最多一次。保存模板不会触发检测或发送邮件。</p>
     <?php else: ?>
-    <div class="xm-row xm-between"><h3>站长更新通知</h3><a href="updates.php">设置通知开关和站长邮箱 →</a></div>
+    <div class="xm-row xm-between"><h3>站长更新通知</h3><a href="updates.php#xu-settings">通知开关与收件邮箱 →</a></div>
     <p>开启通知后，发现通过签名验证的新版本时仅发送给站长，不会群发给用户。保存模板不会开启通知或发送邮件。</p>
     <?php endif; ?>
     <?php if (!$enabled || !$ready): ?><p>可先编辑和预览模板。发信前请<a href="mail.php?tab=settings">配置并开启发件服务</a>。</p><?php endif; ?>
@@ -435,7 +494,9 @@ renderHeader('邮件中心','mail');
         </label>
         <?php if ($notice): ?>
             <p>每套排版单独保存，保存不会群发。正式付款邮箱、已验证的活动领卡邮箱和已验证的手动发卡邮箱合并去重，每批每个邮箱只发一封。</p>
-        <?php elseif ($scope==='otp'): ?>
+        <?php elseif ($partnerMail&&$scope!=='aff_verify'): ?>
+            <p>正文需保留 {{event}} 和 {{detail}}。<?= $adminNotice?'管理员通知不受推广员个人开关影响。':'账号安全提醒由管理员统一设置，业务提醒还需推广员允许。' ?></p>
+        <?php elseif ($scope==='otp'||$scope==='aff_verify'): ?>
             <p>在正文可见文字中保留一个 {{code}}。请勿放入主题或 HTML 属性，验证码邮件不支持链接。</p>
         <?php elseif ($scope==='digest'): ?>
             <p>正文中请保留 {{failed}}、{{alerts}} 和 {{hidden}}，分别表示异常源、需关注应用和自动下架应用的数量。</p>
@@ -542,7 +603,7 @@ renderHeader('邮件中心','mail');
                 <?php foreach ($records as $row): ?>
                     <tr>
                         <td data-label="创建时间"><?= $h($row['created']) ?></td>
-                        <td data-label="邮件类型"><?= match($row['kind']){'notice'=>'群发通知','claim'=>'领取卡密','grant'=>'手动发卡','card'=>'购买卡密',default=>'其他邮件'} ?></td>
+                        <td data-label="邮件类型"><?= match($row['kind']){'partner'=>'推广员通知','promoadmin'=>'管理员推广通知','notice'=>'群发通知','claim'=>'领取卡密','grant'=>'手动发卡','card'=>'购买卡密',default=>'其他邮件'} ?></td>
                         <td data-label="收件邮箱"><?= $h($row['recipient']) ?></td>
                         <td data-label="状态"><span class="xm-pill <?= $row['status']==='sent' ? 'xm-good' : (in_array($row['status'],['failed','uncertain'],true) ? 'xm-warn' : '') ?>"><?= $h($states[$row['status']] ?? '未知') ?></span></td>
                         <td data-label="说明"><?= $h($row['error'] ?: '—') ?></td>
@@ -555,5 +616,5 @@ renderHeader('邮件中心','mail');
 </section>
 <?php endif; ?>
 </div>
-<script src="assets/js/mail.js?v=8"></script>
+<script src="assets/js/mail.js?v=11"></script>
 <?php renderFooter(); ?>

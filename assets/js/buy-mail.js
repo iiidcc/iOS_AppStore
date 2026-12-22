@@ -9,6 +9,7 @@
         const forms = [order,lookup].filter(Boolean);
         const ready = template.dataset.ready==='1';
         let email = template.dataset.email;
+        let rebind = template.dataset.rebind==='1';
         let working=false, requested='', cooldown=0, tick;
         template.removeAttribute('data-email');
         const feedback = (form, text, error=false) => {
@@ -23,6 +24,8 @@
         function refresh() {
             const left=Math.ceil((cooldown-Date.now())/1000);
             for (const form of forms) {
+                const cancel=form.querySelector('.mail-rebind-cancel');
+                if(cancel){cancel.hidden=!rebind;cancel.disabled=working;}
                 const send=form.querySelector('.send-code');
                 send.disabled=!ready || working || left>0;
                 send.textContent=left>0?left+' 秒后重发':'发送验证码';
@@ -41,12 +44,13 @@
                 form.querySelector('.mail-code').hidden=!requested;
                 form.elements.code.value='';
                 form.elements.email.value=requested;
-                feedback(form,!email && !ready?'暂时无法发送验证码，请联系站长。':'',!ready);
+                feedback(form,rebind?'正在改绑客户邮箱，请在 10 分钟内验证新邮箱。':!email && !ready?'暂时无法发送验证码，请联系站长。':'',!ready);
             }
             refresh();
         }
         function identify(data) {
             email=data.email || '';
+            rebind=!!data.rebind;
             requested='';
             if (!email) cooldown=0;
             render();
@@ -89,6 +93,10 @@
             // Discard the retired control if this script loads in an older page.
             form.querySelector('.mail-sub')?.remove();
             form.querySelector('.mail-controls').append(template.content.cloneNode(true));
+            const cancel=document.createElement('button');
+            cancel.type='button';cancel.className='mail-rebind-cancel';cancel.textContent='取消客户邮箱改绑';cancel.hidden=!rebind;
+            cancel.onclick=()=>request(form,'mail_logout',{},'正在取消改绑…',identify);
+            form.querySelector('.mail-inputs').append(cancel);
             form.querySelector('.send-code').onclick=()=>send(form);
             form.elements.email.addEventListener('keydown',event=>{
                 if (event.key==='Enter' && !event.isComposing) {
@@ -119,6 +127,9 @@
                 form.elements.code.value='';
                 request(form,'mail_verify',{email:address,code},'正在验证…', identify);
             };
+            form.querySelector('.mail-rebind')?.addEventListener('click',()=>{
+                request(form,'affiliate_email_begin',{},'正在准备改绑…',result=>{identify(result);queueMicrotask(()=>focus(form));});
+            });
             form.querySelector('.mail-switch').onclick=()=>{
                 request(form,'mail_logout',{},'正在切换邮箱…',result=>{
                     identify(result);

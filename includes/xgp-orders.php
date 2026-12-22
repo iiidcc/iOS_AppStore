@@ -35,6 +35,8 @@ function xgpPayEnsure($db): void
 {
     $pdo = $db->getPdo();
     if ($pdo->inTransaction()) throw new LogicException('不能在事务中初始化支付表。');
+    require_once __DIR__.'/xgp-affiliate.php';
+    xgpAffEnsure($db);
     $plans = $db->getTable('xgp_pay_plans');
     $orders = $db->getTable('xgp_pay_orders');
     $limits = $db->getTable('xgp_pay_limits');
@@ -615,6 +617,7 @@ function xgpPayIssueInTransaction($db, string $number, string $tradeNo, int $cen
             [$cardId,hash('sha256',$card),$number]);
         if (!$cardId || $bound->rowCount() !== 1) throw new RuntimeException('发卡未完成。');
         $order['card_key'] = $card;
+        xgpAffPaid($db,$number,$cents,$cardId,hash('sha256',$card));
         xgpMailIssued($db,$number);
     }
     return $order;

@@ -79,8 +79,17 @@ if (empty($_SESSION['admin_logged_in']) || !isset($state, $csrf) || !is_array($s
                         <input type="checkbox" role="switch" name="notify">
                     </label>
                     <div class="xu-field" id="xu-mail">
-                        <label for="xu-email">接收邮箱</label>
-                        <input id="xu-email" name="email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="admin@example.com">
+                        <label for="xu-inbox">管理员收件方式</label>
+                        <select id="xu-inbox" name="mail_mode">
+                            <option value="default">全站默认邮箱</option>
+                            <option value="custom">专用邮箱</option>
+                        </select>
+                        <div class="xu-field" id="xu-dedicated">
+                            <label for="xu-email">专用邮箱</label>
+                            <input id="xu-email" name="email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="仅用于新版本提醒">
+                        </div>
+                        <small id="xu-inbox-missing">默认邮箱未设置，暂不发送提醒。</small>
+                        <a href="mail.php?tab=settings#admin-inbox">全站默认邮箱 →</a> 
                         <a href="mail.php?tab=update">设置提醒模板 →</a>
                     </div>
                     <div class="xu-field">
@@ -117,4 +126,4 @@ if (empty($_SESSION['admin_logged_in']) || !isset($state, $csrf) || !is_array($s
         </div>
     </dialog>
 </div>
-<script src="assets/js/updates.js?v=1" defer></script>
+<script src="assets/js/updates.js?v=2" defer></script>

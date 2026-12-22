@@ -43,12 +43,18 @@ trait XgpMultiSource {
         });
     }
     public function multiSettings():array {
-        $out=['strategy'=>'smart','revision'=>0,'notify'=>''];
+        $out=['strategy'=>'smart','revision'=>0,'notify'=>'','notify_mode'=>'default','notify_enabled'=>0];
         foreach(self::multiLimits() as $k=>$r)$out[$k]=$r[0];
         if(!$this->hasMulti())return $out;
         $row=$this->query("SELECT * FROM {$this->mt('config')} WHERE id=1")->fetch(PDO::FETCH_ASSOC);
         if(!$row)return $out;
-        $out=array_replace($out,json_decode($row['settings'],true,32,JSON_THROW_ON_ERROR));
+        $saved=json_decode($row['settings'],true,32,JSON_THROW_ON_ERROR);
+        $out=array_replace($out,$saved);
+        // On older installations an empty address meant OFF, not "use default".
+        if(!array_key_exists('notify_mode',$saved)&&$out['notify']!==''){
+            $out['notify_mode']='custom';
+            $out['notify_enabled']=1;
+        }
         $out['enabled']=(int)$row['enabled'];
         $out['revision']=(int)$row['revision'];
         return $out;
@@ -66,8 +72,29 @@ trait XgpMultiSource {
             }
             $o['strategy']=$values['strategy']??$o['strategy'];
             if(!in_array($o['strategy'],['smart','latest','priority'],true))$this->error('请选择更新策略');
-            $o['notify']=$values['notify']??$o['notify'];
-            if($o['notify']!=='' && (!is_string($o['notify']) || strlen($o['notify'])>200 || !filter_var($o['notify'],FILTER_VALIDATE_EMAIL)))$this->error('请输入有效的管理员通知邮箱');
+            if(array_key_exists('notify_mode',$values)){
+                $mode=$values['notify_mode'];
+                $on=$values['notify_enabled']??$o['notify_enabled'];
+                if(!in_array($mode,['custom','default'],true) || !in_array($on,[1,0,'1','0'],true))$this->error('请选择管理员通知方式');
+                $o['notify_enabled']=(int)$on;
+                $o['notify_mode']=$mode;
+                if($mode==='custom' && $o['notify_enabled']){
+                    $address=$values['notify']??$o['notify'];
+                    if(!is_string($address)||$address==='')$this->error('启用异常简报时请填写专用邮箱');
+                    $o['notify']=$address;
+                }
+            }elseif(array_key_exists('notify',$values)){
+                // Compatibility with the old address-only API.
+                $o['notify']=$values['notify'];
+                $o['notify_enabled']=(int)($o['notify']!=='');
+                $o['notify_mode']=$o['notify_enabled']?'custom':'default';
+            }
+            if($o['notify']!==''){
+                require_once dirname(__DIR__).'/includes/xgp-smtp.php';
+                if(!is_string($o['notify']))$this->error('请输入有效的管理员通知邮箱');
+                try{xgpSmtpNormalizeEmail($o['notify']);}
+                catch(InvalidArgumentException $e){$this->error('请输入有效的管理员通知邮箱');}
+            }
             $next=$o['revision']+1;
             unset($o['revision']);
             $this->query("REPLACE INTO {$this->mt('config')}(id,enabled,settings,revision) VALUES (1,?,?,?)",[$o['enabled'],json_encode($o,JSON_THROW_ON_ERROR),$next]);
@@ -503,7 +530,15 @@ trait XgpMultiSource {
     public function multiNotify(array $summary,int $failed,callable $send):bool {
         $cfg=$this->multiSettings();
         $alerts=(int)($summary['alerts']??0);$hidden=(int)($summary['hidden']??0);
-        if(!$cfg['enabled'] || !$cfg['notify'] || !($failed || $alerts || $hidden))return false;
+        if(!$cfg['enabled'] || !$cfg['notify_enabled'] || !($failed || $alerts || $hidden))return false;
+        $to='';
+        if($cfg['notify_mode']==='custom')$to=$cfg['notify'];
+        if($cfg['notify_mode']==='default'){
+            require_once dirname(__DIR__).'/includes/xgp-mail.php';
+            $to=xgpMailReadAdminInbox($this->db,$this->prefix.'xgp_mail_settings');
+        }
+        // A missing default must not consume the daily notification slot.
+        if($to==='')return false;
         $reserved=$this->tx(function()use($cfg){
             if($this->multiSettings()['revision']!==$cfg['revision'])return false;
             if($this->value("SELECT 1 FROM {$this->mt('log')} WHERE stamp>? AND detail=?",[time()-86400,'已安排管理员异常简报']))return false;
@@ -512,7 +547,7 @@ trait XgpMultiSource {
         });
         if(!$reserved)return false;
         try{
-            $send($cfg['notify'],'订阅源同步异常简报',"同步失败的源：$failed 个，需关注的应用：$alerts 个，自动下架：$hidden 个。请在后台「订阅源管理」核实。",compact('failed','alerts','hidden'));
+            $send($to,'订阅源同步异常简报',"同步失败的源：$failed 个，需关注的应用：$alerts 个，自动下架：$hidden 个。请在后台「订阅源管理」核实。",compact('failed','alerts','hidden'));
             $this->multiLog('已提交管理员异常简报');
             return true;
         }catch(Throwable $e){$this->multiLog('异常简报未发送，请检查邮件中心设置');return false;}

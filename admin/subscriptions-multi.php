@@ -10,7 +10,9 @@ function xgps_multi_options():?array {
 }
 function xgps_multi_post($engine,string $action,array $view):void {
     if($action==='multi_save'){
-        $v=['strategy'=>xgps_scalar($_POST,'strategy'),'notify'=>xgps_scalar($_POST,'notify')];
+        if(!isset($_POST['notify_mode']))throw new XgpsFormException('通知设置已更新，请刷新后再保存。');
+        $v=['strategy'=>xgps_scalar($_POST,'strategy'),'notify_mode'=>xgps_scalar($_POST,'notify_mode'),
+            'notify_enabled'=>(int)(xgps_scalar($_POST,'notify_enabled')==='1'),'notify'=>xgps_scalar($_POST,'notify')];
         foreach(XgpSubscriptionEngine::multiLimits() as $k=>$r){
             // A settings tab opened before the upgrade has neither field.
             if(($k==='orphan_restore' || $k==='recoveries') && !isset($_POST['recoveries']) && !isset($_POST['orphan_restore']))continue;
@@ -94,6 +96,7 @@ function xgps_multi_nav(array $view,array $cfg):void { ?>
 .xm-settings,.xm-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.xm-stat{padding:10px 13px}
 .xm-tabs{gap:14px}.xm-nav>.xm-pill{display:none}.xm-nav{font-size:13px}
 .xm-group>summary{grid-template-columns:1fr 1fr;gap:8px}.xm-group summary:after{grid-column:2;text-align:right;grid-row:1}
+#xm-digest .xm-settings{grid-template-columns:minmax(0,1fr);gap:12px}
 .xm-log,.xm-pair{grid-template-columns:1fr;gap:4px}.xm-group>summary>:first-child{max-width:100%}
 .xm-row .xm-ops{gap:6px}.xm-toolbar .btn{white-space:normal}
 }
@@ -144,7 +147,9 @@ function xgps_multi_pages(array $view,bool $next):void { ?>
 <?php if($view['page']>1): ?><a class="xs-link" href="<?=xgps_h(xgps_link($view,['page'=>$view['page']-1]))?>">上一页</a><?php endif; ?>
 <?php if($next): ?><a class="xs-link" href="<?=xgps_h(xgps_link($view,['page'=>$view['page']+1]))?>">下一页</a><?php endif; ?></div></div>
 <?php }
-function xgps_multi_settings(array $cfg,array $plan,int $size):void { ?>
+function xgps_multi_settings(array $cfg,array $plan,int $size):void {
+    require_once dirname(__DIR__).'/includes/xgp-mail.php';
+    $inbox=xgpMailAdminInbox(Database::getInstance()); ?>
 <form method="post" action="subscriptions.php"><?php xgps_form_fields('multi_save',['tab'=>'multi','per_page'=>$size]); xgps_hidden('revision',$cfg['revision']); ?>
 <section class="xs-panel"><div class="xs-head"><h3>多源更新</h3><a href="?tab=aggregate&amp;per_page=<?=$size?>" class="xs-link">预览关联结果 →</a></div>
 <div class="xm-settings">
@@ -168,9 +173,32 @@ function xgps_multi_settings(array $cfg,array $plan,int $size):void { ?>
 <div class="xm-settings">
 <?php foreach(['hours'=>'正常间隔（小时）','minutes'=>'异常间隔（分钟）','failures'=>'连续 404 / 410 次数','batch'=>'每批最多（项）','parallel'=>'最大并发数','timeout'=>'单项超时（秒）'] as $k=>$label)xgps_multi_input($k,$label,$cfg); ?>
 </div><p class="xs-muted" style="margin-top:12px">只在现有同步任务运行时检查到期项目，或者由管理员手动触发。403、429、超时和网页响应仅提示核实，不按文件已删除处理。</p></section>
-<section class="xs-panel"><h3>同步记录与通知</h3><div class="xm-pair"><?php xgps_multi_input('retention','日志保留天数',$cfg); ?>
-<label class="xs-field">管理员通知邮箱（选填）<input type="email" name="notify" maxlength="200" placeholder="留空不发送通知" value="<?=xgps_h($cfg['notify'])?>"></label></div>
-<p class="xs-muted" style="margin-top:10px">配置后，定时同步发现异常时通过已启用的邮件中心发送简报，24 小时内最多一次。</p></section>
+<section class="xs-panel" id="xm-digest" style="scroll-margin-top:76px">
+<div class="xs-head"><h3>同步记录与通知</h3><?php xgps_multi_switch('notify_enabled','发送异常简报',$cfg['notify_enabled']); ?></div>
+<div class="xm-settings">
+<?php xgps_multi_input('retention','日志保留天数',$cfg); ?>
+<label class="xs-field">管理员收件方式<select name="notify_mode"><?php xgps_price_options(['default'=>'全站默认邮箱 · '.xgpMailInboxLabel($inbox),'custom'=>'专用邮箱'],$cfg['notify_mode']); ?></select></label>
+<label class="xs-field">专用邮箱<input type="email" name="notify" maxlength="254" autocomplete="off" placeholder="仅用于订阅源异常简报" value="<?=xgps_h($cfg['notify'])?>"></label>
+</div>
+<p class="xs-muted" style="margin-top:10px">多源聚合和发件服务均开启后，定时同步发现异常才发送，24 小时内最多一次。<span data-inbox-empty <?= $inbox!==''?'hidden':'' ?>>默认邮箱未设置，选用时暂停发送。</span>
+<a class="xs-link" href="mail.php?tab=settings#admin-inbox">管理全站默认邮箱 →</a> · <a class="xs-link" href="mail.php?tab=digest">编辑简报模板 →</a></p>
+</section>
+<script>
+(() => {
+    const box = document.getElementById('xm-digest');
+    const fields = box.closest('form').elements;
+    const address = fields.notify, mode = fields.notify_mode, enabled = fields.notify_enabled;
+    const refresh = () => {
+        const custom = mode.value === 'custom';
+        address.closest('label').style.display = custom ? '' : 'none';
+        address.disabled = !enabled.checked || !custom;
+        address.required = !address.disabled;
+        box.querySelector('[data-inbox-empty]').style.display = custom ? 'none' : '';
+    };
+    box.addEventListener('change',refresh);
+    refresh();
+})();
+</script>
 <div class="xm-actions"><button class="btn btn-primary">保存同步设置</button><span class="xs-muted">保存不会立即访问下载地址，也不更改支付和收费设置。</span></div>
 </form>
 <?php }

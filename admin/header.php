@@ -44,6 +44,14 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
         ['id' => 'pay_products', 'url' => 'payments.php?tab=products', 'icon' => 'package', 'title' => '套餐管理'],
         ['id' => 'pay_orders', 'url' => 'payments.php?tab=orders', 'icon' => 'receipt', 'title' => '订单管理'],
         ['id' => 'pay_stats', 'url' => 'payments.php?tab=stats', 'icon' => 'revenue', 'title' => '营收统计'],
+        ['section' => '推广员管理'],
+        ['id' => 'affiliates_agents', 'url' => 'affiliates.php?tab=agents', 'icon' => 'users', 'title' => '推广员账号'],
+        ['id' => 'affiliates_rules', 'url' => 'affiliates.php?tab=rules', 'icon' => 'sliders', 'title' => '佣金规则'],
+        ['id' => 'affiliates_orders', 'url' => 'affiliates.php?tab=orders', 'icon' => 'receipt', 'title' => '推广订单'],
+        ['id' => 'affiliates_customers', 'url' => 'affiliates.php?tab=customers', 'icon' => 'link', 'title' => '客户归属'],
+        ['id' => 'affiliates_withdrawals', 'url' => 'affiliates.php?tab=withdrawals', 'icon' => 'revenue', 'title' => '提现审核'],
+        ['id' => 'affiliates_audit', 'url' => 'affiliates.php?tab=audit', 'icon' => 'book', 'title' => '审计记录'],
+        ['id' => 'affiliates_settings', 'url' => 'affiliates.php?tab=settings', 'icon' => 'settings', 'title' => '推广设置'],
         ['section' => '设备管理'],
         ['id' => 'devices', 'url' => 'devices.php', 'icon' => 'smartphone', 'title' => '设备管理'],
         ['id' => 'black_list', 'url' => 'black_list.php', 'icon' => 'ban', 'title' => '设备黑名单'],
@@ -65,6 +73,12 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
         ['id' => 'updates', 'url' => 'updates.php', 'icon' => 'refresh', 'title' => '系统更新'],
     ];
     
+    // Use the first link as a stable key; native disclosures also work without JS.
+    $section = $currentSection = null;
+    foreach ($menuItems as $i => $item) {
+        if (isset($item['section'])) $section = $menuItems[$i+1]['id'];
+        elseif ($item['id'] === $activeMenu) $currentSection = $section;
+    }
     $username = $_SESSION['admin_username'] ?? 'Admin';
     $userInitial = strtoupper(substr($username, 0, 1));
     
@@ -86,7 +100,8 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     </style>
     <title><?php echo htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?> - <?php echo htmlspecialchars($siteTitle, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></title>
     <link rel="stylesheet" href="assets/admin.css">
-    <link rel="stylesheet" href="assets/css/header.css">
+    <link rel="stylesheet" href="assets/css/header.css?v=2">
+    <script defer src="assets/js/navigation.js?v=1"></script>
     <link rel="stylesheet" href="assets/css/forms.css">
     <link rel="stylesheet" href="assets/css/apps.css">
     <?php if ($activeMenu === 'card_keys'): ?><link rel="stylesheet" href="assets/css/card_keys.css?v=4"><?php endif; ?>
@@ -96,14 +111,14 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
     <?php if ($paymentChannel === 'opcpay'): ?><link rel="stylesheet" href="assets/css/opcpay.css?v=1"><?php endif; ?>
     <?php if ($paymentChannel): ?>
     <style>
-        .payment-tabs{display:flex;gap:24px;max-width:1160px;margin:0 0 20px;border-bottom:1px solid var(--gray-200)}
+        .payment-tabs{display:flex;gap:24px;margin:0 0 20px;border-bottom:1px solid var(--gray-200)}
         .payment-tabs a{min-width:76px;padding:7px 12px 12px;text-align:center;border-bottom:3px solid transparent;font-size:15px;font-weight:600;color:var(--gray-600);text-decoration:none}
         .payment-tabs a:hover,.payment-tabs [aria-current]{color:#1d58b5;border-color:#367aeb;text-decoration:none}
         @media(max-width:600px){.payment-tabs{gap:0;margin-bottom:14px}.payment-tabs a{flex:1}}
     </style>
     <?php endif; ?>
 </head>
-<body>
+<body<?= str_starts_with((string)$activeMenu,'affiliates_')?' class="admin-affiliate-page"':'' ?>>
     <div class="admin-wrapper">
         <aside class="admin-sidebar" id="sidebar">
             <div class="sidebar-header">
@@ -117,16 +132,19 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
                     </div>
                 </div>
             </div>
-            <nav class="sidebar-nav">
-                <?php foreach ($menuItems as $item): ?>
+            <nav class="sidebar-nav" aria-label="后台导航">
+                <?php $section = null; foreach ($menuItems as $i => $item): ?>
                     <?php if (isset($item['section'])): ?>
-                        <div class="nav-section">
-                            <div class="nav-section-title"><?php echo $item['section']; ?></div>
-                        </div>
+                        <?php if ($section !== null): ?></details><?php endif; ?>
+                        <?php $section = $menuItems[$i+1]['id']; ?>
+                        <details class="nav-section" data-section="<?= $section ?>"<?= $currentSection === $section ? ' open data-current' : '' ?>>
+                            <summary class="nav-section-title"><?= $item['section'] ?><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
                     <?php else: ?>
                         <a href="<?php echo $item['url']; ?>" class="nav-link <?php echo $activeMenu === $item['id'] ? 'active' : ''; ?>"<?= $activeMenu === $item['id'] ? ' aria-current="page"' : '' ?>>
                             <?php if ($item['icon'] === 'chart'): ?>
                                 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"></rect><rect width="7" height="5" x="14" y="3" rx="1"></rect><rect width="7" height="9" x="14" y="12" rx="1"></rect><rect width="7" height="5" x="3" y="16" rx="1"></rect></svg>
+                            <?php elseif ($item['icon'] === 'users'): ?>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/></svg>
                             <?php elseif ($item['icon'] === 'credit-card'): ?>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
                             <?php elseif ($item['icon'] === 'receipt'): ?>
@@ -167,6 +185,7 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
                         </a>
                     <?php endif; ?>
                 <?php endforeach; ?>
+                <?php if ($section !== null): ?></details><?php endif; ?>
             </nav>
             <div class="sidebar-footer">
                 <a href="logout.php" class="logout-btn">
@@ -175,10 +194,11 @@ function renderHeader($title, $activeMenu = '', $paymentChannel = '') {
                 </a>
             </div>
         </aside>
+        <div class="sidebar-overlay" hidden></div>
         <main class="admin-main">
             <header class="admin-header">
                 <div class="header-title">
-                    <button class="mobile-toggle" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+                    <button type="button" class="mobile-toggle" aria-label="打开后台菜单" aria-controls="sidebar" aria-expanded="false">☰</button>
                     <h2><?php echo $title; ?></h2>
                 </div>
             </header>

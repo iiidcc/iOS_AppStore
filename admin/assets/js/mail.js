@@ -40,6 +40,9 @@
         let dirty = editor.dataset.unsaved === '1', timer, active, seq = 0;
         const autoForm = $('claim-settings'), auto = autoForm?.elements.enabled;
         const scope = editor.elements.template_scope?.value;
+        const partner = scope?.startsWith('aff_');
+        const setupLabel = {aff_new:'设置登录密码',aff_reset:'重新设置密码',aff_invite:'注册推广账号'}[scope];
+        const center = setupLabel || (scope?.startsWith('aff_adm_') ? '推广管理' : '推广员中心');
         const grant = scope === 'grant', update = scope === 'update', digest = scope === 'digest';
         const home = $('home');
         const activation = grant || !!autoForm;
@@ -131,6 +134,9 @@
             } else if (update) {
                 $('mode-hint').textContent = '如未插入系统更新入口，邮件末尾会自动补上本站后台的更新链接。';
                 home.textContent = html ? '插入更新按钮' : '插入更新链接';
+            } else if (partner) {
+                $('mode-hint').textContent = setupLabel ? '使用 {{url}} 插入'+setupLabel+'入口。仅正式投递时生成一次性链接。' : '使用 {{url}} 插入' + center + '入口。预览使用模拟账号和变动说明。';
+                home.textContent = '插入' + center + (html ? '按钮' : '链接');
             } else if (digest) {
                 $('mode-hint').textContent = '链接仅可指向本站订阅源管理页。未插入入口时会自动补上。';
                 home.textContent = html ? '插入订阅源按钮' : '插入订阅源链接';
@@ -217,7 +223,7 @@
         for (const el of tokenButtons) el.addEventListener('click', () => insert(el.dataset.token));
         home?.addEventListener('click', () => {
             target = body;
-            const link = update ? '查看系统更新：{{update_url}}' : digest ? '查看订阅源：{{subscriptions_url}}' :
+            const link = partner ? center + '：{{url}}' : update ? '查看系统更新：{{update_url}}' : digest ? '查看订阅源：{{subscriptions_url}}' :
                 activation ? '前往激活：{{activate_url}}' : '站点首页：{{url}}';
             insert(current === 'html' ? $('button').value : link);
         });

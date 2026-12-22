@@ -1357,6 +1357,7 @@ $latestApps = $db->fetchAll("SELECT id, name, nickname, image, bt2b FROM " . $db
                         <i class="fa fa-bolt"></i> 立即激活
                     </button>
                 </form>
+                <p class="xgp-form-description">若卡密来自推广订单，对应推广员可查看订单邮箱、订单号与绑定的设备 UDID，用于提供售后服务。</p>
             </div>
         </div>
         <?php if ($latestApps): ?>

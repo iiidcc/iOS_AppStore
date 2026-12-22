@@ -38,6 +38,8 @@ function xgpMailEnsure($db): void {
     ];
     foreach($tables as $part=>$cols) $p->exec("CREATE TABLE IF NOT EXISTS ".xgpMailTable($db,$part)." ($cols)$suffix");
     xgpMailRetentionEnsure($db);
+    require_once __DIR__.'/xgp-affiliate.php';
+    xgpAffEnsure($db);
 }
 function xgpMailMaintenance($db):void {
     try { xgpMailCleanup($db); }
@@ -73,6 +75,37 @@ function xgpMailOpen(string $purpose,string $blob): string {
         substr($s,0,12),substr($s,12,16),$purpose);
     if ($v===false) throw new RuntimeException('邮件数据无法读取。');
     return $v;
+}
+// Administrator inbox is independent from SMTP (row 1), buyers and mail templates.
+// Reads must also work before the mail centre has ever been opened on an old site.
+function xgpMailReadAdminInbox(PDO $pdo,string $table):string {
+    try {
+        $row=$pdo->query("SELECT config FROM $table WHERE id=2 AND enabled=1")->fetchColumn();
+        return $row===false?'':xgpSmtpNormalizeEmail(xgpMailOpen('admin-inbox:v1',$row));
+    } catch(Throwable $e) {
+        // Never substitute the sender, a buyer or a test recipient on failure.
+        return '';
+    }
+}
+function xgpMailAdminInbox($db):string {
+    return xgpMailReadAdminInbox($db->getPdo(),xgpMailTable($db,'settings'));
+}
+function xgpMailInboxLabel(string $address):string {
+    if($address===''||!filter_var($address,FILTER_VALIDATE_EMAIL))return '未设置';
+    return substr($address,0,1).'***@'.explode('@',$address,2)[1];
+}
+function xgpMailSaveAdminInbox($db,string $address,bool $clear=false):void {
+    if($clear && $address!=='')throw new InvalidArgumentException('清除默认邮箱时请不要填写新地址。');
+    $table=xgpMailTable($db,'settings');
+    if($clear){
+        xgpMailSql($db,"DELETE FROM $table WHERE id=2");
+        return;
+    }
+    $sealed=xgpMailSeal('admin-inbox:v1',xgpSmtpNormalizeEmail($address));
+    $sql="INSERT INTO $table (id,enabled,config) VALUES (2,1,?) ";
+    $sql.=xgpMailSqlite($db)?'ON CONFLICT(id) DO UPDATE SET enabled=1,config=excluded.config'
+        :'ON DUPLICATE KEY UPDATE enabled=1,config=VALUES(config)';
+    xgpMailSql($db,$sql,[$sealed]);
 }
 function xgpMailEnabled($db): bool { return !empty(xgpMailStored($db)['enabled']); }
 function xgpMailReady($db): bool {return !empty(xgpMailSettings($db)['password']);}
@@ -173,7 +206,7 @@ function xgpMailSite($db): string {
 /** Read the selected saved layout with sample values only. Never enqueue jobs or issue credentials. */
 function xgpMailTestPreview($db,string $scope):array {
     require_once __DIR__.'/xgp-mail-editor.php';
-    if (in_array($scope,['otp','update','digest'],true)) {
+    if (isset(XGP_AFF_EDITOR_MAIL[$scope])||in_array($scope,['otp','update','digest'],true)) {
         $id=xgpSystemMailCurrent($db,$scope);
         $copy=xgpSystemMailLoad($db,$scope,$id);
         return xgpSystemMailPreview($db,$scope,$copy['subject'],$copy['body'],$copy['format']);
@@ -285,6 +318,7 @@ function xgpMailBind($db,string $no,string $token,array $buyer):void {
         throw new InvalidArgumentException('请重新验证邮箱。');
     xgpMailSql($db,'INSERT INTO '.xgpMailTable($db,'orders').' (order_no,buyer,proof,created_at) VALUES (?,?,?,?)',
         [$no,$h,xgpMailSeal('proof:'.$no.':'.$h,$token),time()]);
+    xgpAffFreeze($db,$no,$buyer);
 }
 function xgpMailRecent($db):array {
     $recent=[];
@@ -376,14 +410,19 @@ function xgpMailCampaign($db,string $subject,string $body,string $id,int $expect
 }
 function xgpMailLog($db):array {
     $t=xgpMailTable($db,'jobs'); $b=xgpMailTable($db,'buyers');
-    $rows=xgpMailSql($db,"SELECT j.kind,j.status,j.error,j.created_at,b.address,b.buyer FROM $t j
-        JOIN $b b ON b.buyer=j.buyer ORDER BY j.touched DESC,j.job LIMIT 30");
+    $rows=xgpMailSql($db,"SELECT j.ref,j.kind,j.status,j.error,j.created_at,b.address,j.buyer FROM $t j
+        LEFT JOIN $b b ON b.buyer=j.buyer AND j.kind NOT IN ('partner','promoadmin') WHERE j.kind IN ('partner','promoadmin') OR b.buyer IS NOT NULL ORDER BY j.touched DESC,j.job LIMIT 30");
     $list=[];
     foreach ($rows as $r) {
-        $address=xgpMailOpen('address:'.$r['buyer'],$r['address']);
+        if(in_array($r['kind'],['partner','promoadmin'],true)){
+            try{
+                $event=xgpAffMailEvent($db,$r['ref'],false,$r['kind']);
+                $address=$event&&hash_equals($r['buyer'],$event['hash'])?$event['to']:'';
+            }catch(Throwable $e){$address='';}
+        }else $address=xgpMailOpen('address:'.$r['buyer'],$r['address']);
         $list[]=['kind'=>$r['kind'],'status'=>$r['status'],'error'=>$r['error'],
                  'created'=>date('Y-m-d H:i:s',(int)$r['created_at']),
-                 'recipient'=>substr($address,0,1).'***@'.explode('@',$address,2)[1]];
+                 'recipient'=>$address===''?'—':substr($address,0,1).'***@'.explode('@',$address,2)[1]];
     }
     return $list;
 }
@@ -457,11 +496,19 @@ function xgpMailDrain($db,int $limit=2,?string $only=null):int {
                     [$now,$job,$row['buyer'],$row['kind'],$row['ref']])->rowCount()) continue;
         $count++;$state='failed';$error='发件配置或邮件数据不可用，请检查邮箱设置。';
         try {
-            $cfg=xgpMailSettings($db); $to=xgpMailAddress($db,$row['buyer']);
-            $msg=xgpMailPrepareJob($db,$row,$to,$cfg);
+            $cfg=xgpMailSettings($db);
+            if(in_array($row['kind'],['partner','promoadmin'],true)){
+                $event=xgpAffMailEvent($db,$row['ref'],true,$row['kind']);
+                $to=$event['to']??'';
+                $msg=$event&&hash_equals($row['buyer'],$event['hash'])&&xgpMailEnabled($db)?xgpAffMailMessage($db,$event):null;
+            }else{
+                $to=xgpMailAddress($db,$row['buyer']);
+                $msg=xgpMailPrepareJob($db,$row,$to,$cfg);
+            }
             if (!$msg) {
                 $state='skipped';
                 $error=match($row['kind']) {
+                    'partner','promoadmin'=>'推广通知已关闭、收件地址已变更或发件服务不可用。',
                     'notice'=>'通知或收件资格已失效。',
                     'claim'=>'领取记录、邮箱或卡密已不可用。',
                     'grant'=>'手动发卡记录、邮箱或卡密已不可用。',
@@ -511,5 +558,6 @@ function xgpMailAfterCommit($db):void {
     $jobs=$GLOBALS['xgp_mail_commit'][$id]??[];
     unset($GLOBALS['xgp_mail_commit'][$id]);
     foreach(array_keys($jobs) as $job) xgpMailSchedule($db,$job);
+    xgpAffMailFlush($db);
 }
 

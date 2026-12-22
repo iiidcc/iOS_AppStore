@@ -20,7 +20,8 @@
     const saved = () => state.settings;
     const read = () => ({
         auto: fields.auto.checked, notify: fields.notify.checked, route: fields.route.value,
-        proxy: fields.proxy.value.trim(), email: fields.email.value.trim()
+        mail_mode: fields.mail_mode.value, proxy: fields.proxy.value.trim(),
+        email: fields.notify.checked && fields.mail_mode.value === 'custom' ? fields.email.value.trim() : saved().email
     });
     const changed = () => Object.entries(read()).some(([key, value]) => value !== saved()[key]);
     const ignored = () => state.latest && state.ignored === state.latest.version;
@@ -59,10 +60,16 @@
             fields.route.value = s.route;
             fields.proxy.value = s.proxy;
             fields.email.value = s.email;
+            fields.mail_mode.value = s.mail_mode;
         }
         const custom = fields.route.value === 'custom';
         $('mail').hidden = !fields.notify.checked;
-        fields.email.required = fields.notify.checked;
+        const dedicated = fields.mail_mode.value === 'custom';
+        fields.mail_mode.options[0].textContent = '全站默认邮箱 · ' + (state.inbox || '未设置');
+        $('inbox-missing').hidden = dedicated || Boolean(state.inbox);
+        $('dedicated').hidden = !dedicated;
+        fields.email.disabled = !fields.notify.checked || !dedicated;
+        fields.email.required = !fields.email.disabled;
         $('custom').hidden = !custom;
         fields.proxy.required = custom;
         $('route-help').textContent = {

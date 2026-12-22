@@ -64,6 +64,23 @@ final class XgpUpdates {
             || ($state['site']??null)!==hash('sha256',$this->root)) throw new RuntimeException('更新工作目录不属于本站或状态损坏。');
         $this->cache=$state;
     }
+    // Compatibility only: the old promotion policy inherited the original site email.
+    public function siteMailbox(): string {
+        if(isset($this->cache['settings']['mail_mode']))return (string)($this->cache['legacy_site_email']??'');
+        return (string)$this->settings()['email'];
+    }
+    private function defaultInbox(): string {
+        if(!$this->db)return '';
+        require_once __DIR__.'/xgp-mail.php';
+        return xgpMailAdminInbox($this->db);
+    }
+    private function notificationAddress(array $s): string {
+        return match($s['mail_mode']){
+            'default'=>$this->defaultInbox(),
+            'custom'=>(string)$s['email'],
+            default=>'',
+        };
+    }
     public function badge(): bool {
         $v=$this->cache['available']??'';
         return XgpUpdatePackage::version($v) && version_compare($v,$this->current,'>')
@@ -88,7 +105,10 @@ final class XgpUpdates {
         $this->cache['site']=hash('sha256',$this->root);
         $this->write('state.json',json_encode($this->cache,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR));
     }
-    private function settings(): array { return ($this->cache['settings']??[])+self::DEFAULTS; }
+    private function settings(): array {
+        $s=($this->cache['settings']??[])+self::DEFAULTS;
+        return $s+['mail_mode'=>$s['email']===''?'default':'custom'];
+    }
     private function package(): XgpUpdatePackage {
         $key=$this->root.'/includes/xgp-update-key.php';
         XgpUpdatePackage::need(is_file($key) && !is_link($key) && is_readable($key),'请核对本站的更新公钥文件。');
@@ -132,7 +152,8 @@ final class XgpUpdates {
         return '操作未完成，请检查更新环境、文件权限及数据库状态。';
     }
     public function state(): array {
-        $s=['current'=>$this->current,'latest'=>null,'ignored'=>$this->cache['ignored']??'',
+        $inbox=$this->defaultInbox();
+        $s=['inbox'=>$inbox===''?'':xgpMailInboxLabel($inbox),'current'=>$this->current,'latest'=>null,'ignored'=>$this->cache['ignored']??'',
             'checked'=>empty($this->cache['checked'])?'':date('Y-m-d H:i',$this->cache['checked']),
             'settings'=>$this->settings(),'plan'=>null,'pending'=>false,'rollback'=>null,
             'history'=>$this->cache['history']??[],'warning'=>$this->cache['warning']??''];
@@ -161,9 +182,23 @@ final class XgpUpdates {
         XgpUpdatePackage::need(in_array($s['route'],['auto','direct','proxy','custom'],true),'请选择有效线路。');
         $s['proxy']=trim($input['proxy']??'');
         if ($s['proxy']!=='' || $s['route']==='custom') $s['proxy']=XgpUpdateFeed::proxyHost($s['proxy']);
-        $s['email']=trim($input['email']??'');
-        XgpUpdatePackage::need((!$s['notify'] && $s['email']==='') || (strlen($s['email'])<=254 && filter_var($s['email'],FILTER_VALIDATE_EMAIL)),
-            '开启通知时请填写有效的站长邮箱。');
+        $old=$this->settings();
+        $mode=$input['mail_mode']??null;
+        if($mode===null) {
+            XgpUpdatePackage::need(!isset($this->cache['settings']['mail_mode']),'页面已更新，请刷新后再保存。');
+            $mode=empty($input['email'])?'default':'custom';
+        }
+        XgpUpdatePackage::need(in_array($mode,['default','custom'],true),'请选择有效的收件方式。');
+        $s['mail_mode']=$mode;
+        $s['email']=$old['email'];
+        if($mode==='custom' && ($s['notify'] || !empty($input['email']))) {
+            require_once __DIR__.'/xgp-smtp.php';
+            try { $s['email']=xgpSmtpNormalizeEmail($input['email']??$old['email']); }
+            catch(InvalidArgumentException $e){throw new RuntimeException('请填写有效的专用邮箱。');}
+        }
+        // Snapshot once, only for installations which actually used the old mailbox.
+        if(!isset($this->cache['settings']['mail_mode']) && $old['email']!=='')
+            $this->cache['legacy_site_email']=$old['email'];
         $this->cache['settings']=$s;
         unset($this->cache['next'],$this->cache['warning']);
         return '更新设置已保存。';
@@ -197,9 +232,14 @@ final class XgpUpdates {
         $v=$r['version'];
         $this->cache['highest']=$v;
         if ($settings['notify'] && $this->notify && $this->badge() && ($this->cache['notified']??'')!==$v) {
+            $to=$this->notificationAddress($settings);
+            if($to===''){
+                $this->cache['warning']='已发现更新，未发送邮件。请在邮件中心设置全站默认邮箱或选择专用邮箱。';
+                return '发现新版本 v'.$v.'，签名验证通过。';
+            }
             $this->cache['notified']=$v;
             $this->save();
-            try { ($this->notify)($this->db,$v,$r['note'],$settings['email']); }
+            try { ($this->notify)($this->db,$v,$r['note'],$to); }
             catch (Throwable $e) {
                 unset($this->cache['notified']);
                 $this->cache['warning']='已发现更新，但通知未发出，请检查邮件中心的 SMTP 和收件地址。';

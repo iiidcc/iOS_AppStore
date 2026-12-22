@@ -186,7 +186,14 @@ $mailReady = false;
 $mailPaused = '邮箱验证暂不可用，站内购买已暂停。';
 $mailEmail = '';
 $problem = '';
+$affiliateCodes = false;
 try {
+    if(!$liveTest) {
+        require_once __DIR__.'/includes/xgp-affiliate.php';
+        xgpAffEnsure($db);
+        xgpAffCapture($db);
+        $affiliateCodes = xgpAffCodesEnabled(xgpAffSettings($db));
+    }
     $storefront = !$post || buyField('action')==='create' || ($liveTest && buyField('action')==='preview');
     if ($storefront) {
         $settings = array_column($db->fetchAll("SELECT name,value FROM ".$db->getTable('config').
@@ -251,9 +258,16 @@ if ($post) {
         }
         if (buyField('receipt')!=='' || buyField('scope')==='legacy' || $action==='forget')
             buyError('请验证下单邮箱。未绑定邮箱的历史订单请联系管理员核对。',403);
+        if(!$liveTest&&$action==='affiliate_email_begin') {
+            buyMailIdentity();
+            require_once __DIR__.'/includes/xgp-affiliate-identity.php';
+            xgpAffEmailBegin($db);buyForgetMailView();
+            buyJson(['email'=>'','rebind'=>true]);
+        }
         if (!$liveTest && in_array($action,['mail_send','mail_verify','mail_logout'],true)) {
             if ($action==='mail_logout') {
                 xgpMailLogout();
+                unset($_SESSION['xgp_aff_email_change']);
                 buyForgetMailView();
                 buyJson(['email'=>'']);
             }
@@ -263,6 +277,10 @@ if ($post) {
                 buyJson(['sent'=>true]);
             }
             $email=xgpMailVerify($db,buyField('email'),buyField('code'));
+            if(isset($_SESSION['xgp_aff_email_change'])) {
+                require_once __DIR__.'/includes/xgp-affiliate-identity.php';
+                xgpAffEmailFinish($db);
+            }
             buyForgetMailView();
             buyJson(['email'=>$email]);
         }
@@ -292,6 +310,7 @@ if ($post) {
             buyJson(['items'=>xgpBuySummaries($db,$recent,$admin)]);
         }
         if ($action==='create') {
+            if(array_key_exists('affiliate_code',$_POST)&&($liveTest||!xgpAffCodesEnabled(xgpAffSettings($db))))buyError('推广码输入已关闭，请刷新页面。',409);
             $planField = buyField('plan');
             $catalog=$liveTest && ($providers[buyField('pay_method')]['test']??'')==='catalog';
             if (($liveTest && !$catalog) ? $planField!=='0' : !preg_match('/\A[1-9][0-9]{0,9}\z/',$planField)) {
@@ -328,6 +347,7 @@ if ($post) {
             if (!$liveTest && !$sandbox) {
                 if (!$mailReady) buyError($mailPaused,503);
                 $buyer = ['email'=>buyMailIdentity()];
+                if(array_key_exists('affiliate_code',$_POST))$buyer['affiliate_code']=buyField('affiliate_code');
             }
             if ((!$legacy || $transfer || isset($_POST['policy'])) && !hash_equals(buyPolicy($methods,$method),buyField('policy'))) {
                 buyError('支付方式或价格规则已变更，请刷新后重新确认。',409);
@@ -346,6 +366,7 @@ if ($post) {
                     $order=xgpPayCreate($db,$plan,xgpPayChannel($cfg),$token,$sandbox,buyField('quote'),$cfg,$liveTest,true,$buyer);
                 }
             }
+            catch (XgpAffiliateInput $e) { buyError($e->getMessage(),409); }
             catch (XgpSalesPaused $e) { buyError('暂不接受新订单。',403); }
             catch (XgpOpcActiveDuration $e) { buyJson(['error'=>$e->getMessage(),'opc_active'=>true],409); }
             catch (XgpLivePriceChanged $e) { buyJson(['error'=>$e->getMessage(),'reprice'=>true],409); }
@@ -546,13 +567,13 @@ if ($selected) {
 <link rel="stylesheet" href="assets/css/font-awesome.min.css">
 <link rel="stylesheet" href="assets/css/buy.css?v=111">
 <script defer src="assets/js/qrcode.js"></script>
-<?php if ($mailUI): ?><script defer src="assets/js/buy-mail.js?v=3"></script><?php endif; ?>
-<script defer src="assets/js/buy.js?v=111"></script>
+<?php if ($mailUI): ?><script defer src="assets/js/buy-mail.js?v=4"></script><?php endif; ?>
+<script defer src="assets/js/buy.js?v=112"></script>
 <?php if ($udid): ?><script defer src="assets/js/udid.js?v=pay1"></script><?php endif; ?>
 </head>
 <body data-csrf="<?= $csrf ?>"<?= $liveTest ? ' data-live-test="1"' : '' ?>>
 <?php if ($mailUI): ?>
-<template id="mail-template" data-ready="<?= $mailReady?'1':'0' ?>" data-email="<?= $h($mailEmail) ?>">
+<template id="mail-template" data-ready="<?= $mailReady?'1':'0' ?>" data-email="<?= $h($mailEmail) ?>" data-rebind="<?= isset($_SESSION['xgp_aff_email_change'])?'1':'0' ?>">
  <div class="mail-inputs">
   <div class="entry">
    <input type="email" name="email" aria-label="收件邮箱" placeholder="请输入收件邮箱" required maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false">
@@ -566,6 +587,7 @@ if ($selected) {
  <div class="mail-confirmed" hidden>
   <span><i class="fa fa-check-circle" aria-hidden="true"></i> <strong></strong> 已验证</span>
   <button type="button" class="mail-switch">切换邮箱</button>
+  <details><summary>改绑客户邮箱</summary><p>验证原邮箱后开始改绑，接下来验证的新邮箱将接替客户身份并保留推广归属。原卡密的收卡邮箱和历史订单保持原记录，不会转赠卡密。</p><button type="button" class="mail-rebind">开始改绑，验证新邮箱</button></details>
  </div>
  <p class="mail-feedback" role="status"></p>
 </template>
@@ -655,6 +677,9 @@ if ($selected) {
   <p class="muted">付款后，卡密和站点通知发送到此邮箱。无需注册，验证后即可查单。</p>
  </form>
  <?php endif; ?>
+ <?php if ($affiliateCodes && $requireMail): ?>
+ <div class="entry"><label for="affiliate-code">推广码（选填）</label><input id="affiliate-code" maxlength="32" autocomplete="off" spellcheck="false" placeholder="已有永久归属不会改变"></div>
+ <?php endif; ?>
  <div id="udid-field">
   <label for="xgp-device-id" class="field-title">设备 UDID <small>选填</small></label>
   <div class="entry">
@@ -732,7 +757,7 @@ if ($selected) {
  <div class="form-error" id="error" role="alert"></div>
  <p class="assure"><i class="fa fa-lock"></i> <span id="pay-assure"><?= $h($choices[$first]['assure']) ?></span></p>
  </section>
- <?php if ($requireMail): ?><section class="tips"><h3>购买须知</h3><p>有效期从激活时开始计算。请使用本人邮箱下单，换设备后可在「我的订单」验证同一邮箱找回卡密。</p></section><?php endif; ?>
+ <?php if ($requireMail): ?><section class="tips"><h3>购买须知</h3><p>有效期从激活时开始计算。请使用本人邮箱下单，换设备后可在「我的订单」验证同一邮箱找回卡密。若订单归属推广员，该推广员可查看本单邮箱、订单号和关联设备 UDID，用于售后服务。</p></section><?php endif; ?>
  </aside>
  </div>
  <?php endif; ?>

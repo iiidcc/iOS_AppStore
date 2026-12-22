@@ -221,6 +221,7 @@ function xgpPayPurgeExecute($db, array $preview): array
             }
             if (!$ids) continue;
             xgpPaymentDedupePreserve($db,$ids);
+            if(isset($tables['xgp_mail_orders']))xgpAffPreserveLegacy($db,$ids);
             foreach ($ids as $id) {
                 if ($rows[$id]['paid_at']!==null) {
                     xgpCardDetachPayment($db,$rows[$id]);

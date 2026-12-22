@@ -15,6 +15,7 @@
     let lastBaseMethod;
     const udid = () => $('xgp-device-id')?.value.trim() || '';
     let current, until, clock, timer, wakeCheck, revision = 0, busy = false, draft;
+    $('affiliate-code')?.addEventListener('input',()=>{draft=null;});
     const isTransfer = order => ['balance','bill','hybrid'].includes(order.route);
     const isOpc = order => order?.route==='opcpay';
     function opcUrl(raw) {
@@ -928,6 +929,7 @@
             if (!draft) draft=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
             const result=await call('create',{
                 attempt:draft,plan:pick.value,quote:pick.dataset.quote,
+                ...($('affiliate-code') ? {affiliate_code:$('affiliate-code').value.trim()} : {}),
                 ...(catalogMode(method) ? {confirm_price:pick.dataset.cents} : {}),
                 pay_method:method.value,policy:method.dataset.policy
             });

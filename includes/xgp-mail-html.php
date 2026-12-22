@@ -160,6 +160,9 @@ function xgpMailHtml(string $source,array $vars,bool $notice):array {
     } elseif (!$home && !$otp) {
         $extra=new DOMDocument();
         $button=xgpMailHomeButton($notice);
+        if (isset($vars['{{event}}'],$vars['{{login}}'])) {
+            $button=str_replace('访问站点首页',str_contains($vars['{{url}}'],'admin/affiliates.php')?'进入推广管理':'进入推广员中心',$button);
+        }
         if ($digest) $button=xgpMailDigestButton('{{subscriptions_url}}','查看订阅源');
         if (isset($vars['{{activate_url}}'])) $button=str_replace('{{url}}','{{activate_url}}',$button);
         if (isset($vars['{{update_url}}'])) $button=xgpUpdateMailButton();
