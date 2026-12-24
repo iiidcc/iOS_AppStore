@@ -41,7 +41,7 @@ if (!is_file(__DIR__ . '/install.lock') || !is_file(__DIR__ . '/config.php') ||
 }
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     header('Allow: POST');
-    udidStop(405, '请在首页或领取卡密页点击「获取 UDID」。');
+    udidStop(405, '请在首页激活、购买卡密或领取卡密页面点击「获取 UDID」。');
 }
 require_once __DIR__ . '/includes/xgp-origin.php';
 if (!xgpRequestIsHttps()) {

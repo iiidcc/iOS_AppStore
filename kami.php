@@ -159,6 +159,8 @@ $icpNumber = $siteSettings['icp_number'] ?? '';
 $copyright = $siteSettings['copyright'] ?? '';
 $udidEnabled = !$success && !empty($activeBatches)
     && ($siteSettings['udid_enabled'] ?? '1') === '1' && xgpUdidAvailable();
+// Match checkout: the profile form posts to this site and requires a valid Origin.
+if ($udidEnabled) header('Referrer-Policy: same-origin');
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">

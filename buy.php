@@ -469,6 +469,9 @@ $udid = !$liveTest && $active && ($settings['udid_enabled']??'1')==='1';
 $chosen = 0;
 foreach ($plans as $i=>$plan) if ($plan['featured']) { $chosen=$i;break; }
 $selected = $plans[$chosen]??null;
+// A native profile POST needs the site's Origin. no-referrer makes it "null".
+// Keep the stricter default on API, test and inactive checkout responses.
+if ($udid && $selected) header('Referrer-Policy: same-origin');
 session_write_close();
 $term = static fn($days)=>$liveTest ? '不发卡' : ((int)$days===0?'永久有效':$days.' 天');
 $multiple = count($methods)>1;

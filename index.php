@@ -136,6 +136,8 @@ if ($showNotice && ($siteSettings['announcement_mode'] ?? '') === 'visual') {
 }
 $showShortcutAfterActivate = ($siteSettings['show_shortcut_after_activate'] ?? '0') === '1';
 $udidEnabled = ($siteSettings['udid_enabled'] ?? '1') === '1' && xgpUdidAvailable();
+// An expired receipt shows the form again. Keep valid receipts private.
+if ($udidEnabled && !$activation) header('Referrer-Policy: same-origin');
 $appstoreUrl = xgpFeedLinkParam($siteSettings);
 
 // 与应用中心默认排序一致：权重优先，同权重按本站入库顺序倒排。
