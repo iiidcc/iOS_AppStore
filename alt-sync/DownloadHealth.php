@@ -2,8 +2,6 @@
 declare(strict_types=1);
 
 namespace {
-    require_once __DIR__.'/SubscriptionFetch.php';
-
     /**
      * $allowed($itemId, $currentUrl) is consulted before every request, including
      * redirects and range probes. Omitted results were not checked; do not age
@@ -24,14 +22,67 @@ function result(string $state, int $code, string $message): array {
     return compact('state', 'code', 'message');
 }
 
+// Preserve the existing state/code/message transport contract. Only these
+// fixed messages (or a known reason ID supplied by a custom checker) can
+// produce a diagnostic key. Never persist a URL, response or cURL error text.
+const REASONS = [
+    'timeout'=>'检查超时', 'connect'=>'无法连接下载站', 'tls'=>'证书校验或 TLS 握手失败',
+    'dns'=>'域名解析失败（DNS）', 'unsafe_dns'=>'域名指向非公网地址',
+    'interrupted'=>'传输中断', 'redirect'=>'重定向异常', 'invalid_url'=>'下载地址无效或非公网 HTTPS',
+    'no_curl'=>'缺少 cURL 并发检查支持', 'setup'=>'无法建立安全连接', 'transport'=>'网络请求失败',
+    'multi'=>'并发检查失败', 'html'=>'返回网页', 'api'=>'返回接口数据',
+    'short'=>'文件头不足 4 字节', 'signature'=>'压缩包文件头不符', 'unknown'=>'原因未记录',
+];
+
+function uncertain(string $reason, int $code = 0): array {
+    return result('uncertain', $code, REASONS[$reason]);
+}
+
+function reasonKey(array $answer): string {
+    $reason = $answer['reason'] ?? null;
+    if (!is_string($reason) || !isset(REASONS[$reason])) {
+        $reason = array_search($answer['message'] ?? null, REASONS, true) ?: 'unknown';
+    }
+    $code = (int)($answer['code'] ?? 0);
+    if ($code < 100 || $code > 599 || ($reason === 'redirect' && $code >= 300 && $code < 400)) return $reason;
+    $key = 'http_'.$code;
+    if (($code === 200 || $code === 206) && in_array($reason, ['html','api','short','signature'], true)) {
+        $key .= '_'.$reason;
+    }
+    return $key;
+}
+
+function reasonLabel(string $key): string {
+    if (preg_match('/\Ahttp_(200|206)_(html|api|short|signature)\z/', $key, $m)) {
+        return 'HTTP '.$m[1].' '.REASONS[$m[2]];
+    }
+    if (preg_match('/\Ahttp_([1-5][0-9]{2})\z/', $key, $m)) {
+        $hint = ['200'=>' 未确认文件','206'=>' 未确认文件','401'=>' 访问受限','403'=>' 访问受限','429'=>' 请求过频'];
+        return 'HTTP '.$m[1].($hint[$m[1]] ?? '');
+    }
+    return REASONS[$key] ?? REASONS['unknown'];
+}
+
+function transferReason(int $error): string {
+    if ($error === CURLE_OPERATION_TIMEDOUT) return 'timeout';
+    if ($error === CURLE_COULDNT_CONNECT) return 'connect';
+    if ($error === CURLE_COULDNT_RESOLVE_HOST) return 'dns';
+    if ($error === CURLE_TOO_MANY_REDIRECTS) return 'redirect';
+    if ($error === CURLE_URL_MALFORMAT || $error === CURLE_UNSUPPORTED_PROTOCOL) return 'invalid_url';
+    if (in_array($error, [CURLE_SSL_CONNECT_ERROR, CURLE_SSL_CACERT, CURLE_SSL_CERTPROBLEM, CURLE_SSL_CIPHER], true)
+        || (defined('CURLE_SSL_CACERT_BADFILE') && $error === CURLE_SSL_CACERT_BADFILE)) return 'tls';
+    if (in_array($error, [CURLE_RECV_ERROR, CURLE_SEND_ERROR, CURLE_PARTIAL_FILE, CURLE_GOT_NOTHING,
+        CURLE_READ_ERROR, CURLE_WRITE_ERROR, CURLE_ABORTED_BY_CALLBACK], true)) return 'interrupted';
+    return 'transport';
+}
+
 // Only the first vetted address is used. Never leave a second DNS lookup to
 // cURL; cache both successes and failures for the lifetime of this batch.
-function resolve(string $host, array &$cache): string {
-    if (!isset($cache[$host])) {
-        $cache[$host] = '';
+function resolve(string $host, array &$cache): ?string {
+    if (!array_key_exists($host, $cache)) {
         $ips = @gethostbynamel($host);
-        if (!$ips) return '';
-        foreach ($ips as $ip) if (!\xgpFeedPublicIp($ip)) return '';
+        if (!$ips) return $cache[$host] = null;
+        foreach ($ips as $ip) if (!\xgpFeedPublicIp($ip)) return $cache[$host] = '';
         $cache[$host] = $ips[0];
     }
     return $cache[$host];
@@ -58,6 +109,10 @@ final class Probe {
 
     public function __construct(string $url) {
         $this->url = $url;
+    }
+
+    public function invalidUrl(): array {
+        return uncertain($this->hops ? 'redirect' : 'invalid_url');
     }
 
     public function options(int $id, string $host, string $ip, int $ms): array {
@@ -114,13 +169,24 @@ final class Probe {
         return $origin.($to[0] === '?' ? $path : substr($path, 0, strrpos($path, '/') + 1)).$to;
     }
 
+    // Diagnostic hints only, using the same four bytes already checked for ZIP.
+    private function prefixReason(): string {
+        if (strlen($this->prefix) < 4) return 'short';
+        $prefix = strtolower(ltrim($this->prefix));
+        if (in_array($this->type, ['text/html','application/xhtml+xml'], true)
+            || preg_match('/^<(?:!do|htm|hea|bod|scr|div|for|tit)/', $prefix)) return 'html';
+        if (preg_match('~^(?:application|text)/(?:[\w.-]+\+)?(?:json|xml)$~D', $this->type)
+            || $prefix === '<?xm' || in_array($prefix[0] ?? '', ['{','['], true)) return 'api';
+        return 'signature';
+    }
+
     // null schedules one more independently gated and pinned request.
     public function finish(int $code, int $error): ?array {
         if ($error !== CURLE_OK && !($error === CURLE_WRITE_ERROR && $this->stopped)) {
-            return result('uncertain', 0, $error === CURLE_OPERATION_TIMEDOUT ? '检查超时' : '网络连接或证书校验失败');
+            return uncertain(transferReason($error));
         }
         if (in_array($code, [301,302,303,307,308], true)) {
-            if ($this->location === '' || ++$this->hops > 3) return result('uncertain', $code, '重定向异常');
+            if ($this->location === '' || ++$this->hops > 3) return uncertain('redirect', $code);
             $this->url = $this->redirect();
             return null;
         }
@@ -134,8 +200,9 @@ final class Probe {
         if ($code === 401 || $code === 403) return result('uncertain', $code, '下载站限制访问');
         if ($code === 429) return result('uncertain', $code, '下载站限制请求频率');
         if ($this->range) {
-            if (($code === 200 || $code === 206) && $this->prefix === "PK\x03\x04") {
-                return result('ok', $code, '可读取压缩包文件头');
+            if ($code === 200 || $code === 206) {
+                if ($this->prefix === "PK\x03\x04") return result('ok', $code, '可读取压缩包文件头');
+                return uncertain($this->prefixReason(), $code);
             }
         } elseif (in_array($code, [200,206,405,501], true)) {
             $binary = in_array($this->type, ['application/octet-stream','binary/octet-stream','application/zip',
@@ -157,13 +224,14 @@ function release($multi, $ch): void {
 
 function run(array $urls, int $seconds, int $concurrency, callable $allowed): array {
     if (!$urls) return [];
+    require_once __DIR__.'/SubscriptionFetch.php';
     $until = now() + 25;
     $seconds = max(1, min(25, $seconds));
     $concurrency = max(1, min(3, $concurrency));
     $queue = $active = $results = $cache = [];
     foreach (array_slice($urls, 0, 30, true) as $id => $url) $queue[$id] = new Probe($url);
     $multi = function_exists('curl_multi_init') ? curl_multi_init() : false;
-    $timeout = result('uncertain', 0, '检查超时');
+    $timeout = uncertain('timeout');
     try {
         while (($queue || $active) && now() < $until) {
             while ($queue && count($active) < $concurrency && now() < $until) {
@@ -173,13 +241,13 @@ function run(array $urls, int $seconds, int $concurrency, callable $allowed): ar
                 $probe->deadline = $probe->deadline ?? min($until, now() + $seconds);
                 if (!$allowed($id, $probe->url)) continue;
                 if (!$multi) {
-                    $results[$id] = result('uncertain', 0, '缺少 cURL 并发检查支持');
+                    $results[$id] = uncertain('no_curl');
                     continue;
                 }
                 try {
                     $host = \xgpFeedHost($probe->url);
                 } catch (\RuntimeException $e) {
-                    $results[$id] = result('uncertain', 0, '仅检查公网 HTTPS 下载地址');
+                    $results[$id] = $probe->invalidUrl();
                     continue;
                 }
                 $target = effectiveUrl($probe->url);
@@ -189,8 +257,8 @@ function run(array $urls, int $seconds, int $concurrency, callable $allowed): ar
                 $ip = resolve($host, $cache);
                 $ms = (int)(($probe->deadline - now()) * 1000);
                 if ($ms < 1) { $results[$id] = $timeout; continue; }
-                if ($ip === '') {
-                    $results[$id] = result('uncertain', 0, '未能解析到安全的公网地址');
+                if ($ip === null || $ip === '') {
+                    $results[$id] = uncertain($ip === null ? 'dns' : 'unsafe_dns');
                     continue;
                 }
                 if (!$allowed($id, $probe->url)) continue; // settings may have changed during DNS
@@ -198,7 +266,7 @@ function run(array $urls, int $seconds, int $concurrency, callable $allowed): ar
                 if (!$ch || !curl_setopt_array($ch, $probe->options($id, $host, $ip, $ms))
                     || curl_multi_add_handle($multi, $ch) !== CURLM_OK) {
                     if ($ch && PHP_VERSION_ID < 80000) curl_close($ch);
-                    $results[$id] = result('uncertain', 0, '无法建立安全连接');
+                    $results[$id] = uncertain('setup');
                     continue;
                 }
                 $active[$id] = [$probe, $ch];
@@ -232,7 +300,7 @@ function run(array $urls, int $seconds, int $concurrency, callable $allowed): ar
             }
         }
         foreach ($active as $id => $_) {
-            $results[$id] = now() >= $until ? $timeout : result('uncertain', 0, '并发检查失败');
+            $results[$id] = now() >= $until ? $timeout : uncertain('multi');
         }
     } finally {
         foreach ($active as [, $ch]) release($multi, $ch);

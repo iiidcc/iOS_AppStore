@@ -107,6 +107,20 @@ function alt_nh_main(array $args): int
     $pdo=alt_nh_connect($config);
     $prefix=defined('DB_PREFIX')?(string)DB_PREFIX:'';
     $subscriptions=new XgpSubscriptionEngine($pdo,$prefix);
+    $refresh=static function()use($subscriptions,$config,$pdo,$verbose,$preview):int{
+        return alt_nh_refresh($subscriptions,$config,$pdo,$verbose,$preview);
+    };
+    if($preview)return $refresh();
+    $code=$subscriptions->scheduledSync($refresh);
+    if($code===null){
+        alt_nh_emit(['mode'=>'busy_skip','reason'=>'上一轮同步仍在运行']);
+        return 0;
+    }
+    return $code;
+}
+
+function alt_nh_refresh(XgpSubscriptionEngine $subscriptions,array $config,PDO $pdo,bool $verbose,bool $preview):int
+{
     // Recheck mode under the SAME named lock used by install and old jobs. An in-flight
     // legacy pass must finish before activation; after that, no path falls back to full import.
     $legacyResult=$subscriptions->locked(function()use($subscriptions,$config,$pdo,$verbose,$preview){
@@ -125,7 +139,7 @@ function alt_nh_main(array $args): int
         return 0;
     });
     if($legacyResult!==null)return $legacyResult;
-    $reports=[]; $errors=0;
+    $reports=[]; $errors=0; $refreshed=[];
     foreach($subscriptions->sources() as $s) {
         if(!$s['enabled'])continue;
         if($preview){
@@ -136,13 +150,17 @@ function alt_nh_main(array $args): int
         }
         try{
             $info=$subscriptions->refresh((int)$s['id']);
-            $subscriptions->queueMultiSource((int)$s['id']);
+            $refreshed[]=(int)$s['id'];
             $reports[]=['source_id'=>(int)$s['id']]+$info;
             if($info['conflicts'])$errors++;
         }catch(Throwable $err){$reports[]=['source_id'=>(int)$s['id'],'error'=>true]; $errors++;}
+        XgpSubscriptionEngine::releaseIdleMemory();
     }
     // Aggregate once after all sources. Preview never performs health requests or writes.
     if(!$preview && $subscriptions->multiSettings()['enabled']){
+        try{$subscriptions->queueMultiSources($refreshed);}
+        catch(Throwable $err){$reports[]=['mode'=>'queue','error'=>true];$errors++;}
+        XgpSubscriptionEngine::releaseIdleMemory();
         $aggregate=$subscriptions->runMulti();
         $reports[]=['mode'=>'multi']+$aggregate;
         $subscriptions->multiNotify($aggregate,$errors,static function($recipient,$subject,$body,?array $stats=null){

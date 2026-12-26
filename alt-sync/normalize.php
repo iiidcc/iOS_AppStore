@@ -13,10 +13,12 @@ const ALT_SYNC_MAX_APPS = 20000;
  *
  * @param array $sourceKeys Optional, trusted per-index keys from the managed
  * subscription engine only. The standalone legacy importer remains strict.
+ * @param bool $withIdentity Return the original name and chosen version for
+ * managed subscriptions before display fields are shortened.
  * @return array{apps: array, warnings: array}
  * @throws RuntimeException
  */
-function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = []): array
+function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = [], bool $withIdentity = false): array
 {
     $sourceUrl = alt_sync_norm_url($sourceUrl);
     if ($sourceUrl === '') {
@@ -85,7 +87,7 @@ function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = []): a
             continue;
         }
 
-        $name = alt_sync_norm_first_string($app, ['name']);
+        $sourceName = $name = alt_sync_norm_first_string($app, ['name']);
         if ($name === '') {
             $name = $bundle;
             $warnings[] = $where . ': missing name; using Bundle ID.';
@@ -151,7 +153,11 @@ function alt_normalize(array $doc, string $sourceUrl, array $sourceKeys = []): a
         $key = $sourceKey !== '' ? $sourceKey : strtolower($bundle);
         if ($sourceKey !== '') {
             $row['source_key'] = $sourceKey;
-            // Internal identity input, before the display version is shortened.
+        }
+        if ($withIdentity) {
+            $row['source_name'] = $sourceName;
+        }
+        if ($withIdentity || $sourceKey !== '') {
             $row['source_version'] = $chosenVersion;
         }
         if (isset($byBundle[$key])) {

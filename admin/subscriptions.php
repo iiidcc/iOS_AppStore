@@ -421,7 +421,7 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,'free'); ?></select></label>
 <?php xgps_multi_fields(['probe'=>0,'priority'=>50,'enabled'=>1],$mc); ?>
 <?php xgps_cdn_fields(null,[]); xgps_udid_fields([]); ?>
-<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有 Bundle ID 时按源内编号或唯一名称跟踪；同名不同版本分别保留供选择，无法区分的同名同版本或重复编号仍会跳过。</div>
+<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有应用标识和源内编号时，按名称和版本区分。同名新版本先放入「待选择」，不会覆盖旧版本。</div>
 <div class="xs-add-actions wide"><button type="button" class="btn btn-secondary" data-collapse-source hidden>收起</button><button type="submit" class="btn btn-primary">读取并添加源</button></div>
 </form></div></details>
 </section>
@@ -450,7 +450,7 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <p class="xs-muted">订阅源迁移或更换镜像时，可在这里修改地址。要订阅不同的源，请选择“添加订阅源”。</p>
 <form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('change_url',$view); xgps_binding_fields($source); ?>
 <label class="xs-field wide">订阅地址（完整 HTTPS URL）<input type="url" name="url" maxlength="2048" required value="<?=xgps_h($source['url'])?>" autocomplete="off" spellcheck="false" aria-describedby="xs-url-help"></label>
-<p class="xs-muted wide" id="xs-url-help">仅限同一源更换地址。按 Bundle ID、源内编号或唯一名称保留已有选择。新条目进入待选择，未匹配的旧条目保留，不改动本地应用。</p>
+<p class="xs-muted wide" id="xs-url-help">仅限同一源更换地址。按应用标识或源内编号保留已有选择。两者都没有时，名称和版本都相同才沿用。新条目进入待选择，未匹配的旧条目保留，不改动本地应用。</p>
 <div class="wide"><button type="submit" class="btn btn-secondary">验证并修改此源地址</button></div></form>
 <hr class="xs-divider">
 <h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">先查看删除影响，再确认是否删除；下一步可选择同时删除此源已订阅的本地 App。默认保留本地 App。</p>
@@ -503,9 +503,8 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 ?>
 <tr><td><input type="checkbox" class="xs-check xs-item" form="xs-items-form" name="ids[]" value="<?=(int)$item['id']?>" aria-label="选择 <?=xgps_h($item['name'])?>"></td>
 <td><span class="xs-appname"><?=xgps_h($item['name'])?></span><span class="xs-bundle"><?php
-if (strpos($item['bundle'], '@name:') === 0) echo '按源内名称匹配';
+if (strpos($item['bundle'], '@name:') === 0 || strpos($item['bundle'], '@version:') === 0) echo '按源内名称与版本匹配';
 elseif (strpos($item['bundle'], '@id:') === 0) echo '按源内编号匹配';
-elseif (strpos($item['bundle'], '@version:') === 0) echo '按源内名称与版本匹配';
 else echo xgps_h($item['bundle']);
 ?></span></td>
 <td><span class="xs-mobile">上游版本：</span><?=xgps_h($item['version'])?></td>

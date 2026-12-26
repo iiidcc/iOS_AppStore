@@ -349,21 +349,32 @@ final class XgpSubscriptionEngine {
     private function versionKey(string $nameKey,string $version):string {
         return '@version:'.hash('sha256',json_encode([$nameKey,$version],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR));
     }
-    private function scopedApps(int $sid,array $apps):array {
-        $out=[];$known=[];
-        foreach($apps as $app)if(isset($app['variant_key'])){
-            $known=array_fill_keys($this->query("SELECT bundle FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetchAll(PDO::FETCH_COLUMN),true);
-            break;
-        }
+    // An older importer could leave both a name slot and a version slot for
+    // one release. Never move a decision or link onto the pending duplicate.
+    private static function slotPriority(array $row):array {
+        return [$row['state']!=='pending',$row['local_app_id']!==null,(bool)$row['present'],-(int)$row['id']];
+    }
+    private function scopedApps(int $sid,array $apps,array $existing):array {
+        $out=[];$history=[];
+        foreach($existing as $row)if(isset($row['history_name']))$history[$row['history_name']]=true;
         foreach($apps as $key=>$app){
             if(isset($app['source_key'])){
                 $key=$app['source_key'].':'.$sid;
-                // A version entry keeps its identity if its siblings disappear.
-                // Existing legacy name links retain their established behavior.
-                if(isset($app['variant_key']) && !isset($known[$key]) && isset($known[$app['variant_key'].':'.$sid]))$key=$app['variant_key'].':'.$sid;
+                if(isset($app['variant_key'])){
+                    $name=$app['name_key'].':'.$sid;
+                    $version=$app['variant_key'].':'.$sid;
+                    // Only a first-ever singleton can start a new name slot.
+                    // A different release must use its own version slot even
+                    // when the source has stopped listing its siblings.
+                    if(isset($existing[$name]) || isset($existing[$version]) || isset($history[$app['name_key']]))$key=$version;
+                    if($app['release_hash']!=='' && ($existing[$name]['release_hash']??'')===$app['release_hash'] &&
+                        (!isset($existing[$version]) || self::slotPriority($existing[$name])>self::slotPriority($existing[$version]))){
+                        $key=$name;
+                    }
+                    unset($app['variant_key']);
+                }
                 $app['source_key']=$key;
             }
-            unset($app['variant_key']);
             $out[$key]=$app;
         }
         return $out;
@@ -442,7 +453,7 @@ final class XgpSubscriptionEngine {
                 }else{unset($keys[$i]);++$duplicates;}
             }
         }
-        try {$norm=alt_normalize($doc,$url,$keys);}
+        try {$norm=alt_normalize($doc,$url,$keys,true);}
         catch(Throwable $e){$this->error('未发现可订阅 App：请检查重复编号、应用名称、版本号和下载地址。');}
         $entries=[];$versionCounts=[];
         foreach($norm['apps'] as $a){
@@ -452,13 +463,17 @@ final class XgpSubscriptionEngine {
             $base=$a['source_key']??strtolower($a['bundle_id']);
             $nameKey=$variantNames[$base]??null;
             $a['local_type']=$groups[$nameKey??$base]??'default';
+            // Keep compact identities of the winning release, not its
+            // potentially truncated display name/version or download URL.
+            $a['name_key']=$nameKey??(strpos($base,'@name:')===0?$base:$this->nameKey($a['source_name']??''));
+            $a['release_hash']=($a['source_version']??'')===''?'':hash('sha256',$a['source_version']);
             if($nameKey!==null){
-                $base=$a['source_key']=$this->versionKey($nameKey,$a['source_version']);
+                $base=$a['source_key']=$a['variant_key']=$this->versionKey($nameKey,$a['source_version']);
                 $versionCounts[$base]=($versionCounts[$base]??0)+1;
             }elseif(strpos($base,'@name:')===0){
                 $a['variant_key']=$this->versionKey($base,$a['source_version']);
             }
-            unset($a['source_version']);
+            unset($a['source_name'],$a['source_version']);
             $entries[]=[$base,$a];
         }
         $out=[];$versions=0;
@@ -500,14 +515,14 @@ final class XgpSubscriptionEngine {
         $this->availableUrl($url,$sid);
         // Network fetch must stay outside the transaction and the cross-process sync lock.
         [$apps,$notice]=$this->document($url,$this->sourceUdid($sid));
-        $apps=$this->scopedApps($sid,$apps);
         return $this->tx(function()use($sid,$url,$expectedRevision,$apps,$notice){
             $this->checkedSource($sid,$expectedRevision);
             $this->availableUrl($url,$sid);
+            $existing=$this->inventory($sid);
+            $apps=$this->scopedApps($sid,$apps,$existing);
             $result=['matched'=>0,'new_pending'=>0,'absent'=>0,'retained_subscribed'=>0,'revision'=>$expectedRevision+1];
-            $existing=[];$subscribed=0;
-            foreach($this->inventory($sid) as $r){
-                $existing[$r['bundle']]=$r;
+            $subscribed=0;
+            foreach($existing as $r){
                 // A new server may recycle sequential IDs starting at one.
                 if(strpos($r['bundle'],'@id:')===0 && isset($apps[$r['bundle']]) &&
                     $this->nameKey($r['name'])!==$this->nameKey($apps[$r['bundle']]['fields']['name'])){
@@ -732,26 +747,40 @@ final class XgpSubscriptionEngine {
     }
     private function summary():array {return ['applied'=>0,'conflicts'=>0,'skipped'=>0,'discovered'=>0];}
     private function inventory(int $sid):array {
-        // Keep a checksum of the last description we wrote, never a fake
-        // Bundle ID in the public application text. No schema migration.
-        return $this->all("SELECT id,bundle,name,state,present,
-            CASE WHEN bundle LIKE '@%' AND local_app_id IS NOT NULL THEN payload END AS previous
+        // Use one inventory for slot resolution and writes. Retain only
+        // compact identity/description hashes, not a second copy of the feed.
+        $q=$this->query("SELECT id,bundle,name,version,state,present,local_app_id,
+            CASE WHEN bundle LIKE '@%' THEN payload END AS previous
             FROM {$this->itemTable} WHERE source_id=?",[$sid]);
+        $rows=[];
+        while($r=$q->fetch(PDO::FETCH_ASSOC)){
+            if(isset($r['previous'])){
+                $old=json_decode($r['previous'],true,512,JSON_THROW_ON_ERROR);
+                if(isset($r['local_app_id'],$old['description_hash']))$r['description_hash']=$old['description_hash'];
+                if(strpos($r['bundle'],'@name:')===0){
+                    // Legacy payloads lost everything beyond the 50-character
+                    // display limit. At that limit an exact match is unproven.
+                    $r['release_hash']=$old['release_hash']??(preg_match('/\A.{1,49}\z/us',$r['version'])?hash('sha256',$r['version']):'');
+                }elseif(strpos($r['bundle'],'@version:')===0){
+                    $r['history_name']=$old['name_key']??$this->nameKey($r['name']);
+                }
+            }
+            unset($r['previous']);
+            $rows[$r['bundle']]=$r;
+        }
+        return $rows;
     }
     private function itemValues(array $app,?array $old):array {
-        if(isset($app['source_key'],$old['previous'])){
-            $previous=json_decode($old['previous'],true,512,JSON_THROW_ON_ERROR);
-            if(isset($previous['description_hash']))$app['description_hash']=$previous['description_hash'];
-        }
+        if(isset($app['source_key'],$old['description_hash']))$app['description_hash']=$old['description_hash'];
         return [$app['fields']['name'],$app['fields']['nickname'],json_encode($app,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)];
     }
     private function ingest(array $source,array $document):array {
         $sum=$this->summary(); $sid=(int)$source['id'];
         [$apps,$notice]=$document;
-        $apps=$this->scopedApps($sid,$apps);
-        $existing=[];$missingNames=[];$missingFallback=[];$lostNameKey=false;
-        foreach($this->inventory($sid) as $r){
-            $existing[$r['bundle']]=$r;
+        $existing=$this->inventory($sid);
+        $apps=$this->scopedApps($sid,$apps,$existing);
+        $missingNames=[];$missingFallback=[];$lostNameKey=false;
+        foreach($existing as $r){
             if(!isset($apps[$r['bundle']])){
                 $nameKey=$this->nameKey($r['name']);
                 $missingNames[$nameKey]=true;

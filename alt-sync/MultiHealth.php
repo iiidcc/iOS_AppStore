@@ -37,14 +37,17 @@ trait XgpMultiHealth {
             && hash_equals((string)$meta['active_url_hash'],hash('sha256',$app['bt1a']));
     }
     // Negative key = still-published address after an upstream URL change.
-    private function probeTargets(array $items,array $published,array $meta,array $cfg):array {
+    private function probeTargets(array $items,array $published,array $meta,array $cfg,?array $chunk=null):array {
         $targets=[];$blocked=[];
         foreach($items as $id=>$r){
-            $key=$this->probeKey($r['url']);
-            if(!$r['probe'])$blocked[$key]=1;
+            // Filter only eligible targets by destination, never vetoes. A
+            // redirect may reach an entirely different disabled destination.
+            if(!$r['probe'])$blocked[$this->probeKey($r['url'])]=1;
             elseif($r['aid'] && (!isset($published[$r['aid']]) || trim((string)$published[$r['aid']]['bt1a'])==='' ||
                 ($published[$r['aid']]['status']==='hidden' && empty($meta[$r['aid']]['auto_hidden']))))continue;
-            else $targets[$id]=['item'=>$id,'url'=>$r['url'],'hash'=>$r['hash']];
+            elseif($chunk===null || isset($chunk[$this->probeKey($r['url'])])){
+                $targets[$id]=['item'=>$id,'source_id'=>(int)$r['source_id'],'url'=>$r['url'],'hash'=>$r['hash']];
+            }
         }
         foreach($meta as $aid=>$m){
             $id=(int)$m['active_item']; $r=$items[$id]??null;
@@ -55,17 +58,20 @@ trait XgpMultiHealth {
             if(!$r['probe'])$blocked[$this->probeKey($url)]=1;
             elseif($hash===$m['active_url_hash']){
                 $key=$hash===$r['hash']?$id:-$id;
-                if($key<0)$targets[$key]=['item'=>$id,'url'=>$url,'hash'=>$hash];
+                if($key<0 && ($chunk===null || isset($chunk[$this->probeKey($url)]))){
+                    $targets[$key]=['item'=>$id,'source_id'=>(int)$r['source_id'],'url'=>$url,'hash'=>$hash];
+                }
                 if(isset($targets[$key]) && $this->canRecoverOriginal($cfg,$r,$published[$aid],$m))
                     $targets[$key]['recovering']=true;
             }
         }
         return [$targets,$blocked];
     }
-    private function probeHistory():array {
+    private function probeHistory(?array $ids=null):array {
         $history=[];
-        if($this->hasMulti()){
-            $q=$this->query("SELECT * FROM {$this->mt('probes')}");
+        if($ids!==[] && $this->hasMulti()){
+            $where=$ids===null?'':' WHERE item_id IN ('.implode(',',array_map('intval',$ids)).')';
+            $q=$this->query("SELECT * FROM {$this->mt('probes')}$where");
             while($r=$q->fetch(PDO::FETCH_ASSOC)){
                 // Existing VARCHAR(16), scoped by (item_id,url_hash). A legacy
                 // "ok" has no streak. No DDL in cron, UI or upgrades.
@@ -85,11 +91,12 @@ trait XgpMultiHealth {
         elseif($state==='missing' && (int)$p['failures']<$cfg['failures'])$state='retry';
         return ['health'=>$state,'failures'=>(int)($p['failures']??0),'code'=>(int)($p['http_code']??0),'at'=>(int)($p['checked_at']??0)];
     }
-    private function probeInventory(array $cfg,array $sources):array {
-        $items=$this->multiRows($cfg,$sources);
+    private function probeInventory(array $cfg,array $sources,?array $chunk=null):array {
+        $items=$this->multiRows($cfg,$sources,true);
         $published=array_column($this->all("SELECT id,bt1a,status FROM {$this->appsTable}"),null,'id');
-        $meta=array_column($this->all("SELECT * FROM {$this->mt('apps')}"),null,'app_id');
-        [$targets,$blocked]=$this->probeTargets($items,$published,$meta,$cfg);
+        $meta=array_column($this->all("SELECT app_id,active_item,locked_item,auto_hidden,active_url_hash FROM {$this->mt('apps')}"),null,'app_id');
+        [$targets,$blocked]=$this->probeTargets($items,$published,$meta,$cfg,$chunk);
+        unset($published,$meta);
         if($targets)$blocked+=$this->disabledCatalogKeys($cfg,$sources);
         return [$items,$targets,$blocked];
     }
@@ -160,10 +167,14 @@ trait XgpMultiHealth {
             }
             return $take;
         });
-        return count($this->probeBatch($selected,$cfg,$blocked,$fresh));
+        unset($targets);
+        $counts=[];
+        $saved=$this->probeBatch($selected,$cfg,$blocked,$fresh,$counts);
+        $this->logProbeReasons($counts,!$manual);
+        return count($saved);
     }
     /** The network phase is shared by scheduled, selected and whole-catalog checks. */
-    private function probeBatch(array $selected,array $cfg,array $blocked,callable $fresh):array {
+    private function probeBatch(array $selected,array $cfg,array $blocked,callable $fresh,array &$counts):array {
         if(!$selected)return [];
         $table=$this->mt('probes');
         $urls=[];
@@ -173,7 +184,7 @@ trait XgpMultiHealth {
         };
         $results=[];
         try {
-            if(!isset($this->opts['multi_check']))require_once __DIR__.'/DownloadHealth.php';
+            require_once __DIR__.'/DownloadHealth.php';
             $check=$this->opts['multi_check']??'xgpDownloadChecks';
             $results=$check($urls,$cfg['timeout'],$cfg['parallel'],$allowed);
         } finally {
@@ -203,13 +214,47 @@ trait XgpMultiHealth {
                 return $states;
             });
         }
+        // Use the committed state and the alias's own source. No counting a
+        // dropped result, revoked lease, skipped redirect or failed transaction.
+        foreach($saved as $key=>$state){
+            if($state!=='uncertain')continue;
+            $t=$selected[$key];$sid=$t['source_id'];
+            $reason=\Xgp\DownloadHealth\reasonKey($results[$t['alias']??$key]);
+            $counts[$sid][$reason]=($counts[$sid][$reason]??0)+1;
+        }
         return $saved;
     }
 
-    private function scanMatches(string $scope,int $sid,array $item,string $hash,array $history):bool {
+    private function logProbeReasons(array $counts,bool $automatic):void {
+        if(!$counts)return;
+        // The final batch may have been skipped, with reasons from an earlier request.
+        require_once __DIR__.'/DownloadHealth.php';
+        $kind=$automatic?'自动检测':'手动检测';
+        foreach($counts as $sid=>$reasons){
+            arsort($reasons,SORT_NUMERIC);
+            $total=array_sum($reasons);$other=$total;$parts=[];
+            // Bound each source's log line, including when HTTP codes vary widely.
+            foreach(array_slice($reasons,0,10,true) as $key=>$n){
+                $parts[]=\Xgp\DownloadHealth\reasonLabel((string)$key).' × '.(int)$n;
+                $other-=$n;
+            }
+            if($other>0)$parts[]='其他 × '.$other;
+            $this->multiLog($kind.' · 源 #'.(int)$sid.' · 待核实 '.$total.' 项：'.implode('、',$parts));
+        }
+    }
+
+    // Durable tasks call this while committing the final lease-checked checkpoint.
+    private function logMultiScanCompletion(array $job):void {
+        $automatic=!empty($job['automatic']);
+        $this->logProbeReasons($job['reason_counts']??[],$automatic);
+        $kind=$automatic?'自动检测':'手动检测';
+        $this->multiLog("{$kind}完成 · 正常 {$job['ok']} · 失效 {$job['missing']} · 待复查 {$job['retry']} · 待核实 {$job['uncertain']} · 跳过 {$job['skipped']}");
+    }
+
+    private function scanMatches(string $scope,int $sid,array $item,array $history):bool {
         if($scope==='all' || $scope==='selected')return true;
         if($scope==='source')return (int)$item['source_id']===$sid;
-        $health=$history[$item['id']][$hash]['health']??'pending';
+        $health=$history[$item['item']??$item['id']][$item['hash']]['health']??'pending';
         if($scope==='pending')return $health==='pending';
         // Missing includes both confirmed failures and the retry phase.
         return $scope==='issues' && in_array($health,['missing','uncertain'],true);
@@ -229,18 +274,19 @@ trait XgpMultiHealth {
         if($scope!=='source')$sid=0;
         elseif(!isset($sources[$sid]) || !$this->probeEnabled($cfg,$sources[$sid]))$this->error('该订阅源未启用或不允许检测');
         $job=['scope'=>$scope,'sid'=>$sid,'total'=>0,'done'=>0,'ok'=>0,'missing'=>0,'retry'=>0,
-            'uncertain'=>0,'skipped'=>0,'stopped'=>false,'finished'=>false,'queue'=>[],
+            'uncertain'=>0,'reason_counts'=>[],'skipped'=>0,'stopped'=>false,'finished'=>false,'queue'=>[],
             'started'=>time(),'revision'=>$cfg['revision'],'snapshot'=>$this->probeSnapshot($sources)];
         [$items,$targets,$blocked]=$this->probeInventory($cfg,$sources);
-        $history=$this->probeHistory();
+        $history=in_array($scope,['pending','issues'],true)?$this->probeHistory():[];
         // Count disabled and manually hidden items as skipped, not failed.
         foreach($items as $key=>$r){
-            if(($scope!=='selected' || isset($only[$r['id']])) && !isset($targets[$key]) && $this->scanMatches($scope,$sid,$r,$r['hash'],$history)){
+            if(($scope!=='selected' || isset($only[$r['id']])) && !isset($targets[$key]) && $this->scanMatches($scope,$sid,$r,$history)){
                 ++$job['total'];++$job['skipped'];
             }
         }
+        unset($items);
         foreach($targets as $key=>$t){
-            if(($scope==='selected' && !isset($only[$t['item']])) || !$this->scanMatches($scope,$sid,$items[$t['item']],$t['hash'],$history))continue;
+            if(($scope==='selected' && !isset($only[$t['item']])) || !$this->scanMatches($scope,$sid,$t,$history))continue;
             ++$job['total'];
             $digest=$this->probeKey($t['url']);
             if(isset($blocked[$digest]))++$job['skipped'];
@@ -254,16 +300,20 @@ trait XgpMultiHealth {
     /** One request per distinct destination. Scope limits writes, never the
      * shared-address veto, active leases or server backoff on a matching URL. */
     private function scanClaims(array $job,array $chunk,array $cfg,array $sources,callable $fresh,bool $wait=false):array {
-        [$items,$targets,$blocked]=$this->probeInventory($cfg,$sources);
-        $matches=[];
+        [,$targets,$blocked]=$this->probeInventory($cfg,$sources,$chunk);
+        $matches=$ids=[];
         foreach($targets as $key=>$t){
             $digest=$this->probeKey($t['url']);
-            if(isset($chunk[$digest]) && !isset($blocked[$digest]))$matches[$digest][$key]=$t;
+            if(isset($blocked[$digest]))continue;
+            $matches[$digest][$key]=$t;
+            // Include every alias across sources, not just IDs in the requested scope.
+            $ids[$t['item']]=true;
         }
+        unset($targets);
         $deferred=[];
-        $selected=$this->tx(function()use($job,$chunk,$cfg,$items,$matches,$fresh,$wait,&$deferred){
+        $selected=$this->tx(function()use($job,$chunk,$cfg,$ids,$matches,$fresh,$wait,&$deferred){
             if(!$fresh())return [];
-            $history=$this->probeHistory();
+            $history=$this->probeHistory(array_keys($ids));
             $take=[];$now=time();
             foreach($matches as $digest=>$group){
                 foreach($group as $t){
@@ -275,7 +325,7 @@ trait XgpMultiHealth {
                 foreach($chunk[$digest] as $key){
                     if(!isset($group[$key]))continue;
                     $t=$group[$key];$id=$t['item'];$hash=$t['hash'];
-                    if(!$this->scanMatches($job['scope'],$job['sid'],$items[$id],$hash,$history))continue;
+                    if(!$this->scanMatches($job['scope'],$job['sid'],$t,$history))continue;
                     $claim=$this->probeClaim($t,$history[$id][$hash]??[],$now);
                     if(!$claim)$this->error('检测任务发生变更，请重试');
                     if($primary===null)$primary=$key;
@@ -310,7 +360,8 @@ trait XgpMultiHealth {
         $size=min($cfg['batch'],$cfg['parallel']*max(1,intdiv(24,$cfg['timeout'])));
         $chunk=array_slice($job['queue'],0,$size,true);
         [$selected,$blocked,$deferred]=$this->scanClaims($job,$chunk,$cfg,$sources,$fresh,$publish);
-        $saved=$this->probeBatch($selected,$cfg,$blocked,$fresh);
+        $job['reason_counts']=$job['reason_counts']??[];
+        $saved=$this->probeBatch($selected,$cfg,$blocked,$fresh,$job['reason_counts']);
         if($publish){
             $only=[];foreach($chunk as $digest=>$keys)if(!isset($deferred[$digest]))foreach($keys as $key)$only[abs((int)$key)]=true;
             $sum=$only?$this->tx(function()use($only,$fresh){return $fresh()?$this->applyMulti($only,true):[];}):[];
@@ -327,7 +378,7 @@ trait XgpMultiHealth {
         if(!$fresh())return $this->stopMultiScan($job);
         if(!$job['queue']){
             $job['finished']=true;
-            $this->multiLog("手动检测完成 · 正常 {$job['ok']} · 失效 {$job['missing']} · 待复查 {$job['retry']} · 待核实 {$job['uncertain']} · 跳过 {$job['skipped']}");
+            if($valid===null)$this->logMultiScanCompletion($job);
         }
         return $job;
     }

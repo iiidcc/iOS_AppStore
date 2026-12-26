@@ -153,11 +153,11 @@ function xgps_multi_settings(array $cfg,array $plan,int $size):void {
 <form method="post" action="subscriptions.php"><?php xgps_form_fields('multi_save',['tab'=>'multi','per_page'=>$size]); xgps_hidden('revision',$cfg['revision']); ?>
 <section class="xs-panel"><div class="xs-head"><h3>多源更新</h3><a href="?tab=aggregate&amp;per_page=<?=$size?>" class="xs-link">预览关联结果 →</a></div>
 <div class="xm-settings">
-<?php foreach(['enabled'=>'开启多源聚合','merge'=>'合并同标识且同名的应用','switch'=>'自动切换备用来源','hide'=>'确认链接失效后下架','restore'=>'有效后恢复自动下架项','downgrade'=>'允许版本降级'] as $k=>$label)xgps_multi_switch($k,$label,$cfg[$k]); ?>
+<?php foreach(['enabled'=>'开启多源聚合','merge'=>'标识、名称和版本一致时自动合并','switch'=>'自动切换备用来源','hide'=>'确认链接失效后下架','restore'=>'有效后恢复自动下架项','downgrade'=>'允许版本降级'] as $k=>$label)xgps_multi_switch($k,$label,$cfg[$k]); ?>
 </div>
 <div class="xm-settings"><label class="xs-field">更新策略<select name="strategy"><?php xgps_price_options(['smart'=>'智能更新 · 版本与优先级','latest'=>'最新版本优先','priority'=>'来源优先级优先'],$cfg['strategy']); ?></select></label>
 <?php xgps_multi_input('missing','连续缺失次数',$cfg);xgps_multi_input('drop','目录减少保护（%，0 关闭）',$cfg); ?></div>
-<p class="xs-muted" style="margin-top:12px">同名异包、同包异名和缺少标识的疑似重复项需手动确认。源请求失败不累计缺失；缺失本身不会删除或隐藏应用。</p>
+<p class="xs-muted" style="margin-top:12px">首次合并时，名称相同但版本不同的应用需要你确认。已关联的应用仍可正常更新。源请求失败不累计缺失；缺失本身不会删除或隐藏应用。</p>
 </section>
 <section class="xs-panel" id="xm-recovery">
 <div class="xs-head"><h3>原下载地址恢复上架</h3><?php xgps_multi_switch('orphan_restore','允许上游已移除的应用自动恢复',$cfg['orphan_restore']); ?></div>

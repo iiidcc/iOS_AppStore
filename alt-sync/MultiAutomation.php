@@ -58,30 +58,52 @@ trait XgpMultiAutomation {
             $this->writeMultiTask($run);return $run;
         });
     }
+    /** Rebuild from current permitted URLs; never carry an old alias into a new snapshot. */
+    private function resumeScan(array $next,array $before):array {
+        $next['queue']=array_replace(array_intersect_key($before['queue'],$next['queue']),$next['queue']);
+        foreach(['done','ok','missing','retry','uncertain','skipped'] as $key)$next[$key]+=$before[$key];
+        $next['total']+=$before['done'];
+        foreach(['created','updated','switched','restored','conflicts'] as $key)$next[$key]=$before[$key]??0;
+        $next['reason_counts']=$before['reason_counts']??[];
+        $next['automatic']=$before['automatic']??false;
+        return $next;
+    }
     /** IDs came from a committed subscription choice, never from a worker request. */
     public function enqueueMultiTask(array $ids,bool $explicit=true):?array {
         if(!$ids || !$this->multiSettings()['enabled'] || !$this->multiSettings()['checks'])return null;
         $this->ensureMultiTask();
         return $this->tx(function()use($ids,$explicit){
             $old=$this->multiTask();
-            if(!$explicit && $old && $old['state']==='cancelled')return $old;
-            $take=array_fill_keys(array_map('intval',$ids),true);
-            if($old && in_array($old['state'],['active','paused'],true))foreach($old['job']['queue'] as $keys)
+            $pending=$old && in_array($old['state'],['active','paused'],true);
+            if(!$explicit && $old && ($old['state']==='cancelled' || ($pending && empty($old['job']['automatic']))))return $old;
+            // Keep unfinished subscriptions ahead of newly discovered ones.
+            $take=[];
+            if($pending)foreach($old['job']['queue'] as $keys)
                 foreach($keys as $id)$take[abs((int)$id)]=true;
+            foreach($ids as $id)$take[(int)$id]=true;
             unset($take[0]);
             $job=$this->startMultiScan('selected',0,array_keys($take));$job['automatic']=true;
+            if($pending && !$explicit)$job=$this->resumeScan($job,$old['job']);
+            elseif($pending)$job['queue']=array_replace(array_intersect_key($old['job']['queue'],$job['queue']),$job['queue']);
             $run=$this->taskEnvelope($job);
-            if($old && $old['state']==='paused' && !$job['finished']){
+            if($pending && (!$explicit || $old['state']==='paused')){
                 $run['id']=$old['id'];$run['seq']=$old['seq']+1;
-                $run['state']='paused';$run['error']=$old['error']??'';
+                if(!$job['finished']){$run['state']=$old['state'];$run['error']=$old['error']??'';}
+                elseif(!$explicit)$this->logMultiScanCompletion($job);
             }
             $this->writeMultiTask($run);return $run;
         });
     }
     public function queueMultiSource(int $sid):?array {
-        if(!$this->multiSettings()['enabled'] || !$this->multiSettings()['checks'])return null;
+        return $this->queueMultiSources([$sid]);
+    }
+    /** One queue snapshot for the entire refresh, not one per feed. */
+    public function queueMultiSources(array $sids):?array {
+        $cfg=$this->multiSettings();
+        if(!$sids || !$cfg['enabled'] || !$cfg['checks'])return null;
+        $where=implode(',',array_unique(array_map('intval',$sids)));
         $ids=$this->query("SELECT i.id FROM {$this->itemTable} i LEFT JOIN {$this->mt('links')} l ON l.item_id=i.id
-            WHERE i.source_id=? AND i.state='subscribed' AND i.present=1 AND i.local_app_id IS NULL AND COALESCE(l.app_id,0)=0",[$sid])->fetchAll(PDO::FETCH_COLUMN);
+            WHERE i.source_id IN ($where) AND i.state='subscribed' AND i.present=1 AND i.local_app_id IS NULL AND COALESCE(l.app_id,0)=0")->fetchAll(PDO::FETCH_COLUMN);
         return $this->enqueueMultiTask($ids,false);
     }
     public function controlMultiTask(string $id,string $command):array {
@@ -96,66 +118,112 @@ trait XgpMultiAutomation {
             $this->writeMultiTask($run);return $run;
         });
     }
-    /** At most one worker owns the shared task; network never holds a transaction. */
+    // All production entry points share the same database and table prefix.
+    // Never hold the short edit/transaction lock during upstream requests.
+    private function takeJobLock(string $role,int $wait=0):?string {
+        if(!$this->mysql)return ''; // SQLite fixtures use the durable task lease.
+        $name='xgp-'.$role.':'.substr(hash('sha256',$this->value('SELECT DATABASE()').':'.$this->prefix),0,48);
+        $acquired=$this->value('SELECT GET_LOCK(?,?)',[$name,$wait]);
+        if((string)$acquired==='0')return null;
+        if((string)$acquired!=='1')throw new RuntimeException('无法取得订阅任务锁');
+        return $name;
+    }
+    private function releaseJobLock(string $name):void {
+        if($name!=='')$this->value('SELECT RELEASE_LOCK(?)',[$name]);
+    }
+    public static function releaseIdleMemory():void {
+        if(memory_get_usage(true)<16*1024*1024)return;
+        if(function_exists('gc_collect_cycles'))gc_collect_cycles();
+        if(function_exists('gc_mem_caches'))gc_mem_caches();
+    }
+    /** Serialize only this site's refresh and heavy detection work. */
+    public function scheduledSync(callable $refresh):?int {
+        $scheduler=$this->takeJobLock('refresh');
+        if($scheduler===null)return null;
+        try{
+            $lane=$this->takeJobLock('batch',35);
+            if($lane===null)throw new RuntimeException('订阅检测仍在运行，本轮没有刷新目录');
+            try{$code=$refresh();}
+            finally{$this->releaseJobLock($lane);self::releaseIdleMemory();}
+            // A single ordinary cron job must still make progress on hosts
+            // without proc_open or a supervisor. Never fork from the scheduler.
+            if($this->installed() && $this->hasMultiTask() &&
+                $this->value("SELECT 1 FROM {$this->mt('task')} WHERE id=1 AND task_state='active' AND watch_until<=?",[time()])){
+                $this->workMultiTask(20);
+            }
+            return $code;
+        }finally{$this->releaseJobLock($scheduler);}
+    }
+    /** One lane per batch; pending refreshes can start between batches. */
     public function workMultiTask(int $seconds=0):void {
         if(!$this->hasMultiTask())return;
-        $token=bin2hex(random_bytes(16));$end=microtime(true)+max(0,min(45,$seconds));
+        $end=microtime(true)+max(0,min(45,$seconds));
+        do{
+            if(!$this->value("SELECT 1 FROM {$this->mt('task')} WHERE id=1 AND task_state='active' AND lease_until<=?",[time()]))return;
+            $lane=$this->takeJobLock('batch');
+            if($lane===null)return;
+            try{$progress=$this->workOneBatch();}
+            finally{$this->releaseJobLock($lane);self::releaseIdleMemory();}
+            if(!$progress || !$seconds || microtime(true)>=$end)return;
+            usleep(200000);
+        }while(microtime(true)<$end);
+    }
+    private function workOneBatch():bool {
+        $token=bin2hex(random_bytes(16));
         $claimed=$this->tx(function()use($token){
             $row=$this->taskRow();if(!$row || (int)$row['lease_until']>time())return false;
             $run=json_decode($row['payload'],true,512,JSON_THROW_ON_ERROR);
             if($run['state']!=='active')return false;
             return $this->query("UPDATE {$this->mt('task')} SET lease_token=?,lease_until=? WHERE id=1 AND lease_until<=?",[$token,time()+90,time()])->rowCount()===1;
         });
-        if(!$claimed)return;
+        if(!$claimed)return false;
         try{
-            do{
-                $run=$this->multiTask();if(!$run || $run['state']!=='active')break;
-                $id=$run['id'];$seq=$run['seq'];
-                $fresh=function()use($id,$seq,$token):bool{
-                    $row=$this->query("SELECT run_id,revision,task_state,lease_token,lease_until FROM {$this->mt('task')} WHERE id=1")->fetch(PDO::FETCH_ASSOC);
-                    return $row && $row['lease_token']===$token && (int)$row['lease_until']>time()
-                        && $row['run_id']===$id && (int)$row['revision']===$seq && $row['task_state']==='active';
-                };
-                $this->query("UPDATE {$this->mt('task')} SET lease_until=? WHERE id=1 AND lease_token=?",[time()+90,$token]);
-                try{
-                    $before=$run['job'];$run['job']=$this->stepMultiScan($before,true,$fresh);
-                    // A routine feed refresh changes revisions. Re-snapshot only
-                    // the remaining IDs; never replay already completed work.
-                    if($run['job']['stopped'] && $fresh()){
-                        $cfg=$this->multiSettings();
-                        if($cfg['enabled'] && $cfg['checks']){
-                            $ids=[];foreach($before['queue'] as $keys)foreach($keys as $key)$ids[abs((int)$key)]=true;
-                            $next=$this->startMultiScan('selected',0,array_keys($ids));
-                            foreach(['done','ok','missing','retry','uncertain','skipped'] as $k)$next[$k]+=$before[$k];
-                            $next['total']+=$before['done'];
-                            foreach(['created','updated','switched','restored','conflicts'] as $k)$next[$k]=$before[$k]??0;
-                            $next['automatic']=$before['automatic']??false;$run['job']=$next;
-                        }else{$run['job']=$before;$run['state']='paused';$run['error']='检测开关已关闭，请开启后继续任务。';}
-                    }
-                    if($run['job']['finished'] && $run['state']==='active')$run['state']='done';
-                }catch(Throwable $e){
-                    if($this->multiTaskBusy($e))throw $e;
-                    $run['state']='paused';$run['error']='本批处理未完成，请查看异常或继续重试。';
-                    error_log('Subscription automatic task failed: '.get_class($e));
+            $run=$this->multiTask();if(!$run || $run['state']!=='active')return false;
+            $id=$run['id'];$seq=$run['seq'];
+            $fresh=function()use($id,$seq,$token):bool{
+                $row=$this->query("SELECT run_id,revision,task_state,lease_token,lease_until FROM {$this->mt('task')} WHERE id=1")->fetch(PDO::FETCH_ASSOC);
+                return $row && $row['lease_token']===$token && (int)$row['lease_until']>time()
+                    && $row['run_id']===$id && (int)$row['revision']===$seq && $row['task_state']==='active';
+            };
+            $this->query("UPDATE {$this->mt('task')} SET lease_until=? WHERE id=1 AND lease_token=?",[time()+90,$token]);
+            try{
+                $before=$run['job'];$run['job']=$this->stepMultiScan($before,true,$fresh);
+                // A routine feed refresh changes revisions. Re-snapshot only
+                // the remaining IDs; never replay already completed work.
+                if($run['job']['stopped'] && $fresh()){
+                    $cfg=$this->multiSettings();
+                    if($cfg['enabled'] && $cfg['checks']){
+                        $ids=[];foreach($before['queue'] as $keys)foreach($keys as $key)$ids[abs((int)$key)]=true;
+                        $run['job']=$this->resumeScan($this->startMultiScan('selected',0,array_keys($ids)),$before);
+                    }else{$run['job']=$before;$run['state']='paused';$run['error']='检测开关已关闭，请开启后继续任务。';}
                 }
-                $saved=$this->tx(function()use(&$run,$fresh){
-                    if(!$fresh())return false;
-                    $run['seq']++;$run['at']=time();$this->writeMultiTask($run);return true;
-                });
-                if(!$saved || $run['state']!=='active')break;
-                if($seconds>0)usleep(200000);
-            }while(microtime(true)<$end);
+                if($run['job']['finished'] && $run['state']==='active')$run['state']='done';
+            }catch(Throwable $e){
+                if($this->multiTaskBusy($e))throw $e;
+                $run['state']='paused';$run['error']='本批处理未完成，请查看异常或继续重试。';
+                error_log('Subscription automatic task failed: '.get_class($e));
+            }
+            // If another request owns every URL in this batch, don't busy-loop
+            // or rewrite the queue. Leave the original checkpoint for the next run.
+            if($run['state']==='active' && $run['job']===$before)return false;
+            return $this->tx(function()use(&$run,$fresh){
+                if(!$fresh())return false;
+                if($run['state']==='done')$this->logMultiScanCompletion($run['job']);
+                $run['seq']++;$run['at']=time();$this->writeMultiTask($run);return true;
+            });
         }finally{
             $this->query("UPDATE {$this->mt('task')} SET lease_token='',lease_until=0 WHERE id=1 AND lease_token=?",[$token]);
         }
     }
-    /** Optional native launcher. Restricted hosts use run.sh's shell launcher. */
+    /** Web saves may drain the current queue, never start a permanent service. */
     public function kickMultiWorker():bool {
         if(isset($this->opts['multi_worker']))return (bool)($this->opts['multi_worker'])();
         $run=$this->multiTask();
-        if(!$run || $run['state']!=='active' || PHP_OS_FAMILY==='Windows' || !function_exists('proc_open') || !function_exists('proc_close'))return false;
+        if(!$run || $run['state']!=='active')return false;
+        if(!empty($run['background']))return true;
+        if(PHP_OS_FAMILY==='Windows' || !function_exists('proc_open') || !function_exists('proc_close'))return false;
         $php=PHP_BINDIR.'/php';if(!is_executable($php))return false;
-        $line='nohup '.escapeshellarg($php).' -d session.auto_start=0 '.escapeshellarg(__DIR__.'/subscription-worker.php').' --watch </dev/null >/dev/null 2>&1 &';
+        $line='nohup '.escapeshellarg($php).' -d session.auto_start=0 '.escapeshellarg(__DIR__.'/subscription-worker.php').' --drain </dev/null >/dev/null 2>&1 &';
         $p=@proc_open(['/bin/sh','-c',$line],[0=>['file','/dev/null','r'],1=>['file','/dev/null','a'],2=>['file','/dev/null','a']],$pipes,__DIR__);
         return is_resource($p) && proc_close($p)===0;
     }
@@ -163,19 +231,26 @@ trait XgpMultiAutomation {
         return $e instanceof XgpSubscriptionException && $e->getMessage()==='另一个同步或编辑操作正在进行，请稍后重试';
     }
     /** One resident consumer, including while the browser is closed. */
-    public function watchMultiTasks(int $seconds=3600):void {
-        $lock='xgp-worker:'.substr(hash('sha256',($this->mysql?(string)$this->value('SELECT DATABASE()'):'sqlite').':'.$this->prefix),0,48);
-        if($this->mysql && (int)$this->value('SELECT GET_LOCK(?,0)',[$lock])!==1)return;
+    public function watchMultiTasks(int $seconds=3600,bool $untilIdle=false):void {
+        $lock=$this->takeJobLock('worker');
+        if($lock===null)return;
         $until=microtime(true)+max(1,min(86400,$seconds));
+        $heartbeat=0;
         try{
             do{
-                if($this->hasMultiTask())$this->query("UPDATE {$this->mt('task')} SET watch_until=? WHERE id=1",[time()+90]);
+                $ready=$this->hasMultiTask();
+                if($untilIdle && (!$ready || $this->value("SELECT task_state FROM {$this->mt('task')} WHERE id=1")!=='active'))return;
+                if($ready && time()>=$heartbeat){
+                    $this->query("UPDATE {$this->mt('task')} SET watch_until=? WHERE id=1",[time()+90]);
+                    $heartbeat=time()+15;
+                }
                 try{$this->workMultiTask(0);}catch(Throwable $e){if(!$this->multiTaskBusy($e))throw $e;}
                 usleep(1000000);
             }while($seconds===0 || microtime(true)<$until);
         }finally{
-            if($this->hasMultiTask())$this->query("UPDATE {$this->mt('task')} SET watch_until=0 WHERE id=1");
-            if($this->mysql)$this->value('SELECT RELEASE_LOCK(?)',[$lock]);
+            try{
+                if($this->hasMultiTask())$this->query("UPDATE {$this->mt('task')} SET watch_until=0 WHERE id=1");
+            }finally{$this->releaseJobLock($lock);}
         }
     }
 }

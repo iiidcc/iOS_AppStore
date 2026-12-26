@@ -199,11 +199,12 @@ trait XgpMultiSource {
      * A link is a candidate, not ownership of the published row. Keep the old
      * unique local_app_id anchor intact for pricing and pre-upgrade sites.
      */
-    private function multiRows(array $cfg,array $sources):array {
+    private function multiRows(array $cfg,array $sources,bool $forProbe=false):array {
         $linked=$this->hasMulti();
         $fields=$linked?"l.app_id,l.mode,l.misses":"NULL AS app_id,NULL AS mode,0 AS misses";
         $join=$linked?"LEFT JOIN {$this->mt('links')} l ON i.id=l.item_id":'';
-        $q=$this->query("SELECT i.id,i.source_id,i.bundle,i.name,i.version,i.state,i.present,i.local_app_id,i.payload,i.issue,$fields FROM {$this->itemTable} i $join WHERE i.state='subscribed' ORDER BY i.id");
+        $detail=$forProbe?'':'i.bundle,i.name,i.version,i.state,i.issue,';
+        $q=$this->query("SELECT i.id,i.source_id,{$detail}i.present,i.local_app_id,i.payload,$fields FROM {$this->itemTable} i $join WHERE i.state='subscribed' ORDER BY i.id");
         $items=[];
         while($r=$q->fetch(PDO::FETCH_ASSOC)){
             $id=(int)$r['id'];$sid=(int)$r['source_id'];
@@ -213,6 +214,13 @@ trait XgpMultiSource {
             unset($r['payload']);
             $r['url']=$app['fields']['bt1a'];
             $r['hash']=hash('sha256',$r['url']);
+            if($forProbe){
+                // Keep the full set of destinations for the shared-URL veto, not the full catalog.
+                $items[$id]=['id'=>$id,'source_id'=>$sid,'url'=>$r['url'],'hash'=>$r['hash'],
+                    'probe'=>$this->probeEnabled($cfg,$s),'aid'=>(int)($r['local_app_id']?:$r['app_id']),
+                    'present'=>(int)$r['present'],'misses'=>(int)$r['misses']];
+                continue;
+            }
             $r['priority']=$s['priority']; $r['source']=$s['name'];
             $r['enabled']=(int)$s['enabled'];$r['mode']=$r['mode']??'auto';
             // Explicitly selected historical versions are independent entries,
@@ -221,7 +229,13 @@ trait XgpMultiSource {
             $r['misses']=(int)$r['misses'];
             $r['aid']=(int)($r['local_app_id']?:$r['app_id']);
             $r['probe']=$this->probeEnabled($cfg,$s);
-            $r['namekey']=$this->nameKey($r['name']);
+            // Older feeds have display values only. At the truncation boundary we
+            // cannot prove equality; wait for a refresh rather than guessing.
+            $r['namekey']=$app['name_key']??$this->nameKey($r['name']);
+            $nameKnown=isset($app['name_key']) || !preg_match('/^.{100}/us',$r['name']);
+            $r['release_key']=$nameKnown?($app['release_hash']??(
+                trim($r['version'])!=='' && !preg_match('/^.{50}/us',$r['version'])?hash('sha256',$r['version']):''
+            )):'';
             $r['exact']=($r['bundle'][0]??'@')==='@'?'':$r['bundle'];
             $items[$id]=$r;
         }
@@ -229,26 +243,34 @@ trait XgpMultiSource {
     }
 
     /** First keep explicit decisions and existing IDs. Then match unowned
-     * selections by BOTH a real identifier and the exact normalized name. */
+     * selections only by a real identifier, normalized title and exact release. */
     private function multiGroup(array $items,array $cfg):array {
         $groups=[];$names=[];$bundles=[];$pairs=[];
         foreach([true,false] as $bound)foreach($items as $id=>$r){
             if($bound!==($r['aid']>0))continue;
-            $b=$r['exact'];$name=$r['namekey']; $pair=$b.'|'.$name;
+            $b=$r['exact'];$name=$r['namekey'];$release=$r['release_key'];
+            $pair=$b.'|'.$name.'|'.$release;
             $error='';$key=$bound?'a'.$r['aid']:'i'.$id;
             if(!$bound && $r['mode']!=='separate'){
-                $match=$pairs[$pair]??[];
-                if($b!=='' && $cfg['merge'] && count($match)===1){
-                    $key=array_key_first($match);
+                $match=$pairs[$pair]??'';
+                if($b!=='' && $name!=='' && $release!=='' && $r['mode']==='auto' && $cfg['merge'] && $match!==''){
+                    $key=$match;
                 }elseif(isset($bundles[$b]) || isset($names[$name])){
-                    $error='疑似重复或重新发布，请确认关联';
+                    $different=$release!=='' && isset($names[$name]) && $names[$name]!=='' && $names[$name]!==$release;
+                    $error=$different?'同名但版本不同，未合并，请核实':'疑似重复或重新发布，请确认关联';
                 }
             }
             if(!isset($groups[$key]))$groups[$key]=['aid'=>$r['aid'],'items'=>[],'conflict'=>$error];
             $groups[$key]['items'][$id]=$r;
             if(!$error && $r['mode']!=='separate'){
-                $names[$name][$key]=1;
-                if($b!==''){$bundles[$b][$key]=1;$pairs[$pair][$key]=1;}
+                // A mixed set is ambiguous; do not label it as one distinct version.
+                $names[$name]=isset($names[$name]) && $names[$name]!==$release?'':$release;
+                if($b!==''){
+                    $bundles[$b]=true;
+                    // One group key or a permanent ambiguity marker, not a
+                    // separate set of candidates for every item in the feed.
+                    $pairs[$pair]=($pairs[$pair]??$key)===$key?$key:'';
+                }
             }
         }
         return $groups;
@@ -262,19 +284,37 @@ trait XgpMultiSource {
 
 
     /** Build a deterministic plan from a single snapshot. No network or writes. */
-    public function multiCatalog(bool $lock=false):array {
+    public function multiCatalog(bool $lock=false,array $focus=[]):array {
         $cfg=$this->multiSettings();$sources=$this->multiSources();
         $items=$this->multiRows($cfg,$sources);
-        $apps=array_column($this->all("SELECT id,name,nickname,bt1a,bt2a,status FROM {$this->appsTable} ORDER BY id".($lock && $this->mysql?' FOR UPDATE':'')),null,'id');
-        $metadata=$this->hasMulti()?array_column($this->all("SELECT * FROM {$this->mt('apps')}".($lock && $this->mysql?' FOR UPDATE':'')),null,'app_id'):[];
-        $history=$this->probeHistory();$groups=$this->multiGroup($items,$cfg);
+        $groups=$this->multiGroup($items,$cfg);
         $veto=[];$recoveryVeto=null;
         foreach($items as $item)if(!$item['probe'])$veto[$this->probeKey($item['url'])]=true;
+        unset($items,$item);
+        // Identity, alternative sources and disabled destinations are global.
+        // Expand only touched groups after that pass, never just the chosen item.
+        $appWhere=$metaWhere='';$historyIds=null;
+        if($focus){
+            $appIds=[];$historyIds=[];
+            foreach($groups as $gk=>$candidate){
+                if(!array_intersect_key($candidate['items'],$focus)){unset($groups[$gk]);continue;}
+                if($candidate['aid'])$appIds[(int)$candidate['aid']]=true;
+                foreach($candidate['items'] as $key=>$_)$historyIds[]=(int)$key;
+            }
+            unset($candidate,$_);
+            $filter=' IN ('.(implode(',',array_keys($appIds))?:'0').')';
+            $appWhere=' WHERE id'.$filter;$metaWhere=' WHERE app_id'.$filter;
+        }
+        $suffix=$lock && $this->mysql?' FOR UPDATE':'';
+        $apps=array_column($this->all("SELECT id,name,nickname,bt1a,bt2a,status FROM {$this->appsTable}$appWhere ORDER BY id".$suffix),null,'id');
+        $metadata=$this->hasMulti()?array_column($this->all("SELECT * FROM {$this->mt('apps')}$metaWhere".$suffix),null,'app_id'):[];
+        $history=$this->probeHistory($historyIds);
         $totals=['groups'=>count($groups),'duplicates'=>0,'alerts'=>0,'conflicts'=>0,'off'=>0,'pending'=>0];
         foreach($sources as $s)if(!$this->probeEnabled($cfg,$s))++$totals['off'];
         foreach($groups as &$g){
             $id=$g['aid'];$app=$apps[$id]??null;
             $m=($metadata[$id]??[])+['active_item'=>0,'locked_item'=>0,'auto_hidden'=>0,'active_url_hash'=>'','identity_key'=>'','note'=>''];
+            if($id)unset($apps[$id],$metadata[$id]);
             $active=(int)$m['active_item'];$pin=(int)$m['locked_item'];
             if(!$active && $m['identity_key']==='')foreach($g['items'] as $key=>$r)if($r['local_app_id']){$active=$key;break;}
             $g+=['active'=>$active,'pin'=>$pin,'name'=>$app['name']??reset($g['items'])['name'],'version'=>$app['nickname']??'',
@@ -371,7 +411,7 @@ trait XgpMultiSource {
             [$id,$m['active_item'],$m['locked_item'],$m['auto_hidden'],$m['active_url_hash'],$m['identity_key']?:bin2hex(random_bytes(32)),$m['note']]);
     }
     private function applyMulti(array $only,bool $publishOnly=false):array {
-        $plan=$this->multiCatalog(true);$cfg=$plan['cfg'];
+        $plan=$this->multiCatalog(true,$only);$cfg=$plan['cfg'];
         $sum=$this->summary()+['created'=>0,'updated'=>0,'switched'=>0,'hidden'=>0,'restored'=>0,'alerts'=>0];
         if(!$cfg['enabled'])return $sum;
         $writer=null;$rules=[];$hasPrices=$this->hasPrices();
