@@ -72,27 +72,30 @@ trait XgpMultiAutomation {
     public function enqueueMultiTask(array $ids,bool $explicit=true):?array {
         if(!$ids || !$this->multiSettings()['enabled'] || !$this->multiSettings()['checks'])return null;
         $this->ensureMultiTask();
-        return $this->tx(function()use($ids,$explicit){
-            $old=$this->multiTask();
-            $pending=$old && in_array($old['state'],['active','paused'],true);
-            if(!$explicit && $old && ($old['state']==='cancelled' || ($pending && empty($old['job']['automatic']))))return $old;
-            // Keep unfinished subscriptions ahead of newly discovered ones.
-            $take=[];
-            if($pending)foreach($old['job']['queue'] as $keys)
-                foreach($keys as $id)$take[abs((int)$id)]=true;
-            foreach($ids as $id)$take[(int)$id]=true;
-            unset($take[0]);
-            $job=$this->startMultiScan('selected',0,array_keys($take));$job['automatic']=true;
-            if($pending && !$explicit)$job=$this->resumeScan($job,$old['job']);
-            elseif($pending)$job['queue']=array_replace(array_intersect_key($old['job']['queue'],$job['queue']),$job['queue']);
-            $run=$this->taskEnvelope($job);
-            if($pending && (!$explicit || $old['state']==='paused')){
-                $run['id']=$old['id'];$run['seq']=$old['seq']+1;
-                if(!$job['finished']){$run['state']=$old['state'];$run['error']=$old['error']??'';}
-                elseif(!$explicit)$this->logMultiScanCompletion($job);
-            }
-            $this->writeMultiTask($run);return $run;
-        });
+        return $this->tx(fn()=>$this->queueSelection($ids,$explicit,!$explicit));
+    }
+    /** Inside the source edit transaction. An explicit initial subscription
+     * can start new work while retaining a previous task's ID and counts. */
+    private function queueSelection(array $ids,bool $explicit,bool $preserveProgress):?array {
+        $old=$this->multiTask();
+        $pending=$old && in_array($old['state'],['active','paused'],true);
+        if(!$explicit && $old && ($old['state']==='cancelled' || ($pending && empty($old['job']['automatic']))))return $old;
+        // Keep unfinished subscriptions ahead of newly discovered ones.
+        $take=[];
+        if($pending)foreach($old['job']['queue'] as $keys)
+            foreach($keys as $id)$take[abs((int)$id)]=true;
+        foreach($ids as $id)$take[(int)$id]=true;
+        unset($take[0]);
+        $job=$this->startMultiScan('selected',0,array_keys($take));$job['automatic']=true;
+        if($pending && $preserveProgress)$job=$this->resumeScan($job,$old['job']);
+        elseif($pending)$job['queue']=array_replace(array_intersect_key($old['job']['queue'],$job['queue']),$job['queue']);
+        $run=$this->taskEnvelope($job);
+        if($pending && ($preserveProgress || $old['state']==='paused')){
+            $run['id']=$old['id'];$run['seq']=$old['seq']+1;
+            if(!$job['finished']){$run['state']=$old['state'];$run['error']=$old['error']??'';}
+            elseif($preserveProgress)$this->logMultiScanCompletion($job);
+        }
+        $this->writeMultiTask($run);return $run;
     }
     public function queueMultiSource(int $sid):?array {
         return $this->queueMultiSources([$sid]);

@@ -119,7 +119,10 @@ trait XgpMultiSource {
         $sources=[];
         foreach($this->sources() as $s){
             $id=(int)$s['id'];
-            $sources[$id]=$s+['priority'=>(int)($custom[$id]['priority']??50),'probe'=>(int)($custom[$id]['probe']??0)];
+            // Existing SMALLINT values stay unchanged: 0 off, 1 original URL, 2 follow download CDN.
+            $route=(int)($custom[$id]['probe']??0);
+            $sources[$id]=$s+['priority'=>(int)($custom[$id]['priority']??50),
+                'probe'=>(int)in_array($route,[1,2],true),'probe_cdn'=>(int)($route===2)];
         }
         return $sources;
     }
@@ -137,9 +140,10 @@ trait XgpMultiSource {
         $p=filter_var($opts['priority']??null,FILTER_VALIDATE_INT);
         if($p===false || $p<0 || $p>999)$this->error('优先级应为 0 至 999 的整数');
         $on=(int)($opts['probe']??0)===1;
-        $this->query("REPLACE INTO {$this->mt('sources')}(source_id,priority,probe) VALUES(?,?,?)",[$sid,$p,(int)$on]);
+        $route=$on?(!empty($opts['probe_cdn'])?2:1):0;
+        $this->query("REPLACE INTO {$this->mt('sources')}(source_id,priority,probe) VALUES(?,?,?)",[$sid,$p,$route]);
         if(!$on)$this->clearSourceRecovery($sid);
-        $this->multiLog("源 #$sid · 优先级 $p · 下载地址检测".($on?'已允许':'已关闭'));
+        $this->multiLog("源 #$sid · 优先级 $p · 下载地址检测".(['已关闭','已允许（原链）','已允许（跟随下载）'][$route]));
     }
     private function clearSourceRecovery(int $sid):void {
         if($this->hasMulti())$this->query("UPDATE {$this->mt('probes')} SET health='ok'
@@ -200,6 +204,7 @@ trait XgpMultiSource {
      * unique local_app_id anchor intact for pricing and pre-upgrade sites.
      */
     private function multiRows(array $cfg,array $sources,bool $forProbe=false):array {
+        $routes=$this->probeCdnRules($sources);
         $linked=$this->hasMulti();
         $fields=$linked?"l.app_id,l.mode,l.misses":"NULL AS app_id,NULL AS mode,0 AS misses";
         $join=$linked?"LEFT JOIN {$this->mt('links')} l ON i.id=l.item_id":'';
@@ -214,9 +219,11 @@ trait XgpMultiSource {
             unset($r['payload']);
             $r['url']=$app['fields']['bt1a'];
             $r['hash']=hash('sha256',$r['url']);
+            $probeUrl=$this->probeDestination($r['url'],$app,$routes[$sid]??null);
+            $r['probe_url']=$probeUrl;
             if($forProbe){
                 // Keep the full set of destinations for the shared-URL veto, not the full catalog.
-                $items[$id]=['id'=>$id,'source_id'=>$sid,'url'=>$r['url'],'hash'=>$r['hash'],
+                $items[$id]=['id'=>$id,'source_id'=>$sid,'url'=>$r['url'],'hash'=>$r['hash'],'probe_url'=>$probeUrl,
                     'probe'=>$this->probeEnabled($cfg,$s),'aid'=>(int)($r['local_app_id']?:$r['app_id']),
                     'present'=>(int)$r['present'],'misses'=>(int)$r['misses']];
                 continue;
@@ -289,7 +296,10 @@ trait XgpMultiSource {
         $items=$this->multiRows($cfg,$sources);
         $groups=$this->multiGroup($items,$cfg);
         $veto=[];$recoveryVeto=null;
-        foreach($items as $item)if(!$item['probe'])$veto[$this->probeKey($item['url'])]=true;
+        foreach($items as $item)if(!$item['probe']){
+            $veto[$this->probeKey($item['url'])]=true;
+            $veto[$this->probeKey($item['probe_url'])]=true;
+        }
         unset($items,$item);
         // Identity, alternative sources and disabled destinations are global.
         // Expand only touched groups after that pass, never just the chosen item.
@@ -329,11 +339,12 @@ trait XgpMultiSource {
             $best=0;$reasons=[];$invalid=false;$activeStable=false;$warnings=[];
             foreach($g['items'] as $key=>&$r){
                 if($emptyUrl || ($app && $app['status']==='hidden' && !$m['auto_hidden']))$r['probe']=false;
-                if($r['probe'] && isset($veto[$this->probeKey($r['url'])])){$r['probe']=false;$r['veto']=true;}
-                $r+=$this->probeState($history,$r,$r['hash'],$cfg);
+                if($r['probe'] && (isset($veto[$this->probeKey($r['url'])]) || isset($veto[$this->probeKey($r['probe_url'])]))){$r['probe']=false;$r['veto']=true;}
+                $probeHash=hash('sha256',$r['probe_url']);
+                $r+=$this->probeState($history,$r,$probeHash,$cfg);
                 $published=$active===$key && $app;
                 if($published && !$emptyUrl){
-                    $old=$this->probeState($history,$r,hash('sha256',$app['bt1a']),$cfg);
+                    $old=$this->probeState($history,$r,$app['bt1a']===$r['url']?$probeHash:hash('sha256',$app['bt1a']),$cfg);
                     $invalid=$old['health']==='missing';
                     $activeStable=$r['enabled'] && !$invalid && ($r['present'] || $r['misses']<$cfg['missing']);
                 }
@@ -380,8 +391,10 @@ trait XgpMultiSource {
             if(!$best && !$g['conflict'] && $app && isset($g['items'][$active])
                 && $this->canRecoverOriginal($cfg,$g['items'][$active],$app,$m)){
                 if($recoveryVeto===null)$recoveryVeto=$veto+$this->disabledCatalogKeys($cfg,$sources);
-                if(!isset($recoveryVeto[$this->probeKey($app['bt1a'])])){
-                    $p=$history[$active][$m['active_url_hash']]??[];
+                $original=$g['items'][$active];
+                $recoveryUrl=$app['bt1a']===$original['url']?$original['probe_url']:$app['bt1a'];
+                if(!isset($recoveryVeto[$this->probeKey($app['bt1a'])]) && !isset($recoveryVeto[$this->probeKey($recoveryUrl)])){
+                    $p=$history[$active][hash('sha256',$recoveryUrl)]??[];
                     $g['recoverable']=true;
                     $g['recovery']=min($cfg['recoveries'],(int)($p['recoveries']??0));
                 }

@@ -6,6 +6,22 @@ trait XgpMultiHealth {
     private function probeEnabled(array $cfg,array $source):bool {
         return !empty($cfg['enabled']) && !empty($cfg['checks']) && !empty($source['enabled']) && !empty($source['probe']);
     }
+    // Load once per scan, never once per item. The default is the upstream URL.
+    private function probeCdnRules(array $sources):array {
+        $rules=[];
+        if(!array_filter($sources,static fn($s)=>!empty($s['probe_cdn'])) || !$this->hasCdn())return [];
+        foreach($this->all("SELECT source_id,enabled,kind,host,origin FROM {$this->cdnTable} WHERE enabled=1") as $row){
+            $sid=(int)$row['source_id'];
+            if(!empty($sources[$sid]['probe_cdn']))$rules[$sid]=$row+['url'=>$sources[$sid]['url']];
+        }
+        return $rules;
+    }
+    private function probeDestination(string $url,array $payload,?array $rule):string {
+        if(!$rule || (isset($payload['source_url']) && $payload['source_url']!==$rule['url'])
+            || !in_array((string)($payload['fields']['flag']??''),['','0'],true))return $url;
+        $size=self::cdnSize($payload['fields']['bt2a']??null);
+        return self::cdnDecision($rule,$rule['url'],$url,$size)['target']??$url;
+    }
     private function probeKey(string $url):string {
         $url=explode('#',$this->urlIdentity($url),2)[0];
         $path=(string)parse_url($url,PHP_URL_PATH);
@@ -42,11 +58,14 @@ trait XgpMultiHealth {
         foreach($items as $id=>$r){
             // Filter only eligible targets by destination, never vetoes. A
             // redirect may reach an entirely different disabled destination.
-            if(!$r['probe'])$blocked[$this->probeKey($r['url'])]=1;
+            if(!$r['probe']){
+                $blocked[$this->probeKey($r['url'])]=1;
+                $blocked[$this->probeKey($r['probe_url'])]=1;
+            }
             elseif($r['aid'] && (!isset($published[$r['aid']]) || trim((string)$published[$r['aid']]['bt1a'])==='' ||
                 ($published[$r['aid']]['status']==='hidden' && empty($meta[$r['aid']]['auto_hidden']))))continue;
-            elseif($chunk===null || isset($chunk[$this->probeKey($r['url'])])){
-                $targets[$id]=['item'=>$id,'source_id'=>(int)$r['source_id'],'url'=>$r['url'],'hash'=>$r['hash']];
+            elseif($chunk===null || isset($chunk[$this->probeKey($r['probe_url'])])){
+                $targets[$id]=['item'=>$id,'source_id'=>(int)$r['source_id'],'url'=>$r['probe_url'],'hash'=>hash('sha256',$r['probe_url'])];
             }
         }
         foreach($meta as $aid=>$m){
@@ -97,7 +116,15 @@ trait XgpMultiHealth {
         $meta=array_column($this->all("SELECT app_id,active_item,locked_item,auto_hidden,active_url_hash FROM {$this->mt('apps')}"),null,'app_id');
         [$targets,$blocked]=$this->probeTargets($items,$published,$meta,$cfg,$chunk);
         unset($published,$meta);
-        if($targets)$blocked+=$this->disabledCatalogKeys($cfg,$sources);
+        if($targets){
+            $blocked+=$this->disabledCatalogKeys($cfg,$sources);
+            // A prefix must never circumvent a disabled source's veto, including
+            // during redirects to a destination outside the selected batch.
+            if($blocked)foreach($items as $r){
+                if($r['url']!==$r['probe_url'] && isset($blocked[$this->probeKey($r['url'])]))
+                    $blocked[$this->probeKey($r['probe_url'])]=1;
+            }
+        }
         return [$items,$targets,$blocked];
     }
     private function disabledCatalogKeys(array $cfg,array $sources):array {

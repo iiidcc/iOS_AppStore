@@ -165,9 +165,7 @@ function xgpDownloadCdnCandidate(array $row): array
     $payload = json_decode((string)$row['payload'], true);
     $fields = $payload['fields'] ?? null;
     $url = is_string($fields['bt1a'] ?? null) ? $fields['bt1a'] : '';
-    $bytes = $fields['bt2a'] ?? null;
-    $size = (is_int($bytes) || is_string($bytes)) && preg_match('/\A[1-9][0-9]*\z/', (string)$bytes)
-        && (string)(int)$bytes === (string)$bytes ? (int)$bytes : null;
+    $size = XgpSubscriptionEngine::cdnSize($fields['bt2a'] ?? null);
     $options = ['enabled'=>1, 'kind'=>$row['kind'], 'host'=>$row['host'], 'origin'=>$row['origin']];
     $decision = XgpSubscriptionEngine::cdnDecision($options, (string)$row['source_url'], $url, $size);
     $reason = $row['blocked'] ?? '';

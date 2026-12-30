@@ -101,6 +101,17 @@ function xgps_bulk_selection($engine,array $view,int $revision,bool $subscribing
     return $engine->matchingItemIds($view['src'],$view['state'],$view['q'],$revision,$count,$subscribing);
 }
 function xgps_finish($view, $kind, $message) {
+    if (xgps_scalar($_POST,'action')==='add' && xgps_scalar($_POST,'inline_add')==='1') {
+        header('Content-Type: application/json; charset=utf-8');
+        if($kind==='error'){
+            http_response_code(422);
+            echo json_encode(['error'=>$message],JSON_INVALID_UTF8_SUBSTITUTE);
+        }else{
+            $_SESSION['xgp_subscription_flash']=[$kind,$message];
+            echo json_encode(['added'=>true,'next'=>xgps_link($view)],JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+        exit;
+    }
     $_SESSION['xgp_subscription_flash'] = [$kind,$message];
     header('Location: '.xgps_link($view), true, 303);
     exit;
@@ -159,8 +170,9 @@ if ($post && ($token === '' || !hash_equals($_SESSION['csrf_token'], $token))) {
     http_response_code(403);
     exit('页面验证已失效，请返回订阅源管理并刷新后重试。');
 }
-$flash = $_SESSION['xgp_subscription_flash'] ?? null;
-unset($_SESSION['xgp_subscription_flash']);
+// Progress polling and CDN previews are POSTs too. Only the rendered page consumes notices.
+$flash = $post ? null : ($_SESSION['xgp_subscription_flash'] ?? null);
+if(!$post)unset($_SESSION['xgp_subscription_flash']);
 $sources = []; $source = null; $items = []; $total = 0; $pageSize = $view['per_page']; $pages = 1;
 $engine = null; $installed = false; $readError = ''; $removePreview=null;
 try {
@@ -195,8 +207,28 @@ try {
             if ($action === 'add') {
                 $url = xgps_scalar($_POST,'url');
                 if (strlen($url) > 2048 || !filter_var($url,FILTER_VALIDATE_URL) || strtolower((string)parse_url($url,PHP_URL_SCHEME)) !== 'https') throw new XgpsFormException('请输入可公开访问的 HTTPS 软件源 JSON 地址。');
-                $id = $engine->addSource($name, $url, $policy, $pricing,xgps_multi_options(),xgps_cdn_options(),xgps_udid_options());
-                xgps_finish(['src'=>$id,'per_page'=>$pageSize], 'ok', '源已添加，首次发现的 App 已进入待选择列表，尚未导入。');
+                $initial=array_key_exists('initial_policy',$_POST)?xgps_scalar($_POST,'initial_policy'):'pending';
+                if(!in_array($initial,['pending','auto'],true))throw new XgpsFormException('请选择首次添加时的处理方式。');
+                $multiOptions=xgps_multi_options();
+                $id = $engine->addSource($name,$url,$policy,$pricing,$multiOptions,xgps_cdn_options(),xgps_udid_options(),$initial);
+                // The source and its choices are committed. A worker wake-up failure
+                // must not ask the admin to add the same source a second time.
+                $message='订阅源已添加。';
+                try{
+                    $counts=$engine->multiCounts($id);
+                    $message.='已订阅 '.number_format((int)$counts['selected']).' 项，待选择 '.number_format((int)$counts['pending']).' 项。';
+                    if($initial==='auto' && $counts['selected'] && !empty($multiOptions['probe'])){
+                        $cfg=$engine->multiSettings();
+                        if($cfg['enabled'] && $cfg['checks']){
+                            $engine->kickMultiWorker();
+                            $message.='需检测的应用将在通过检测后分批入库，可在自动检测与入库中查看进度。';
+                        }
+                    }
+                }catch(Throwable $afterAdd){
+                    $message.='请在源列表核对订阅状态和检测进度，无需重复添加。';
+                    error_log('Subscription post-add check failed ('.get_class($afterAdd).').');
+                }
+                xgps_finish(['src'=>$id,'per_page'=>$pageSize],'ok',$message);
             }
             if (!$view['src']) throw new XgpsFormException('请先选择订阅源。');
             $enabled = xgps_scalar($_POST,'enabled');
@@ -260,8 +292,8 @@ try {
             if(!empty($result['archive_id'])){
                 xgps_finish(['tab'=>'archive','src'=>(int)$result['archive_id'],'per_page'=>$pageSize],'ok','已删除订阅源「'.$bound['name'].'」，保留所有本地应用。以后可在「已删除的订阅源」中查看这份清单。');
             }
-            $detail=$deleteApps==='1'?'同时删除本地应用 '.(int)$result['deleted_apps'].' 项，其他应用已保留。':'所有本地应用均保留。';
-            xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；'.$detail);
+            $detail=$deleteApps==='1'?'同时删除本地应用 '.(int)$result['deleted_apps'].' 项，其他应用已保留。':'未删除本地应用。';
+            xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」及 '.number_format($result['removed_items']).' 条目录记录。'.$detail);
         }
         if ($action === 'refresh') {
             $result = $engine->refresh($view['src']);
@@ -341,6 +373,8 @@ renderHeader('订阅源管理', 'subscriptions');
 .xs-searchline .btn{flex:none}
 .xs-wrap .xm-cdn{border:1px solid #e0e8f2;background:#f8fafd;padding:10px 14px 14px;border-radius:10px;display:grid;gap:6px}
 .xs-wrap .xm-cdn [hidden]{display:none!important}
+.xs-wrap .xm-cdn [data-role=transport]{color:#185a77;overflow-wrap:anywhere}
+.xs-wrap .xs-confirmbox .xs-confirm{white-space:normal;height:auto;max-width:100%}
 .xs-wrap .xm-cdn .xm-check{font-weight:600}
 .xs-wrap .xm-cdn input:disabled{opacity:.6;cursor:not-allowed}
 .xs-wrap .xs-udid{border:1px solid #e0e8f2;background:#f8fafd;padding:14px 16px;border-radius:10px;display:grid;gap:9px;min-width:0}
@@ -369,6 +403,11 @@ renderHeader('订阅源管理', 'subscriptions');
 .xs-add-body .xs-add-actions .btn-primary{background:#1460dc;color:white;border:1px solid #1460dc;box-shadow:none}
 .xs-add-body .xs-add-actions .btn-primary:hover{background:#114eb6}
 .xs-add-actions button[hidden]{display:none}
+.xs-add-status{padding:12px 14px;color:#15468c;background:#edf5ff;border:1px solid #c9dfff;border-radius:9px;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.xs-add-status[hidden]{display:none}
+.xs-add-status.error{color:#aa2727;background:#fff6f6;border-color:#ffd8d8}
+.xs-add-body form[aria-busy=true] button[type=submit]{opacity:.7;cursor:wait}
+.xs-add-body .xs-add-actions{flex-wrap:wrap}
 .xs-add-body .xs-add-caption{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap}
 .xs-add-body .xs-add-caption strong{font-size:15px;color:#143660}
 .xs-add-body .xs-add-tips{border-left:3px solid #a5c7f7;padding:1px 0 1px 11px}
@@ -423,15 +462,18 @@ elseif($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else:
 <details class="xs-add-source" id="xs-add-source" <?= !$sources?'open':'' ?>>
 <summary><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="xs-add-open">添加订阅源</span><span class="xs-add-close">收起表单</span></summary>
 <div class="xs-add-body">
-<div class="xs-add-caption"><strong>添加订阅源</strong><span class="xs-muted">首次只读取目录，不会直接导入应用。</span></div>
+<div class="xs-add-caption"><strong>添加订阅源</strong><span class="xs-muted">首次读取和后续新增可分别设置。</span></div>
 <form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('add',$view); ?>
 <label class="xs-field">源名称<input name="name" maxlength="60" required placeholder="例如：工具精选"></label>
-<label class="xs-field">订阅地址<input type="url" name="url" maxlength="2048" required placeholder="https://example.com/appstore/" spellcheck="false"></label>
-<label class="xs-field">以后新出现的 App<select name="policy"><option value="pending">待我选择（不入库）</option><option value="auto">自动订阅并入库</option></select></label>
-<label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,'free'); ?></select></label>
+<label class="xs-field">订阅地址<input type="url" name="url" maxlength="2048" required placeholder="直接填写原始 HTTPS 地址，无需加速前缀" spellcheck="false"></label>
+<label class="xs-field">首次添加时的应用<select name="initial_policy" required><option value="pending">待我选择（不入库）</option><option value="auto">自动全部订阅并入库</option></select></label>
+<label class="xs-field">以后新增的应用<select name="policy" required><option value="pending">待我选择（不入库）</option><option value="auto">自动订阅并入库</option></select></label>
+<p class="xs-muted wide" data-initial-hint aria-live="polite">首批应用先放入「待选择」。以后新增的应用按单独设置的策略处理。</p>
+<label class="xs-field wide">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,'free'); ?></select></label>
 <?php xgps_multi_fields(['probe'=>0,'priority'=>50,'enabled'=>1],$mc); ?>
 <?php xgps_cdn_fields(null,[]); xgps_udid_fields([]); ?>
-<div class="xs-add-tips wide xs-muted">新增策略只对以后首次出现的应用生效，已设为「不订阅」的应用不会自动加回。没有应用标识和源内编号时，按名称和版本区分。同名新版本先放入「待选择」，不会覆盖旧版本。</div>
+<div class="xs-add-tips wide xs-muted">自动订阅仍遵守检测、去重和手动排除设置。后续同步遇到无法确认是否为同一应用的条目，会保留在「待选择」。</div>
+<div class="wide xs-add-status" role="status" aria-live="polite" hidden></div>
 <div class="xs-add-actions wide"><button type="button" class="btn btn-secondary" data-collapse-source hidden>收起</button><button type="submit" class="btn btn-primary">读取并添加源</button></div>
 </form></div></details>
 </section>
@@ -451,7 +493,7 @@ elseif($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else:
 <label class="xs-field">运行状态<select name="enabled"><option value="1" <?= (int)$source['enabled']?'selected':'' ?>>参与定时同步</option><option value="0" <?= (int)$source['enabled']?'':'selected' ?>>暂停此源</option></select></label>
 <label class="xs-field">新增应用收费策略<select name="pricing" required><?php xgps_price_options($sourcePrices,$source['pricing']); ?></select></label>
 <?php xgps_multi_fields($mSource,$mc); ?>
-<?php xgps_cdn_fields((string)$source['url'],$sourceCdn); xgps_udid_fields($sourceUdid); ?>
+<?php xgps_cdn_fields((string)$source['url'],$sourceCdn,!empty($mSource['probe_cdn'])); xgps_udid_fields($sourceUdid); ?>
 <p class="xs-muted wide">收费策略只影响新入库且未单独设置的 App，不改已入库应用。选择跟随上游时，首次未标明收费的按免费入库，后续未标明时保留原状态。</p>
 <div class="wide"><button type="submit" class="btn btn-primary">保存订阅源设置</button></div></form>
 <hr class="xs-divider">
@@ -463,24 +505,35 @@ elseif($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else:
 <p class="xs-muted wide" id="xs-url-help">仅限同一源更换地址。按应用标识或源内编号保留已有选择。两者都没有时，名称和版本都相同才沿用。新条目进入待选择，未匹配的旧条目保留，不改动本地应用。</p>
 <div class="wide"><button type="submit" class="btn btn-secondary">验证并修改此源地址</button></div></form>
 <hr class="xs-divider">
-<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">默认保留本地应用。删除后可在「已删除的订阅源」中查看清单，再决定是否清理。下一步可先查看影响。</p>
+<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">删除会移除此源及其全部目录记录。下一步可预览影响，并选择是否同时清理此源独有的本地应用。</p>
 <form class="xs-tools" method="post" action="subscriptions.php"><?php xgps_form_fields('remove_prepare',$view); xgps_binding_fields($source); ?>
 <button class="btn xs-danger" type="submit">删除订阅源</button></form>
 <?php else: ?><p class="xs-muted">请先更新订阅引擎，再修改订阅地址或删除源。</p><?php endif; ?>
 </details></section>
-<?php if($removePreview): ?>
+<?php if($removePreview):
+    $impact=$removePreview['counts'];
+    $deleteCaption=$impact['local_apps']?'确认删除订阅源，保留本地应用':'确认删除订阅源';
+    if(!$impact['local_apps'] && $impact['items'])$deleteCaption.='及 '.number_format($impact['items']).' 条目录记录';
+?>
 <section class="xs-panel xs-confirmbox" id="xs-remove-preview" aria-labelledby="xs-confirm-title" tabindex="-1">
 <h3 id="xs-confirm-title">确认删除「<?=xgps_h($source['name'])?>」？</h3>
 <p class="xs-muted xs-url">当前地址：<?=xgps_h($source['url'])?></p>
-<p>将移除 <strong><?=(int)$removePreview['counts']['items']?></strong> 项源目录记录，其中 <strong><?=(int)$removePreview['counts']['subscribed']?></strong> 项已订阅。删除后，订阅选择不能恢复。</p>
-<p class="xs-muted">已关联本地应用 <?=(int)$removePreview['counts']['local_apps']?> 项，可同时清理 <?=(int)$removePreview['counts']['delete_apps']?> 项。将保留其他源仍在使用的共享应用 <?=(int)$removePreview['counts']['shared_apps']?> 项，以及手动添加或关联、已修改或来源不明的应用 <?=(int)($removePreview['counts']['protected_apps']??0)?> 项。</p>
-<?php if($removePreview['counts']['names']): ?><p class="xs-muted">可删除的本地 App：<?=xgps_h(implode('、',$removePreview['counts']['names']))?><?= $removePreview['counts']['delete_apps']>10?' 等 '.$removePreview['counts']['delete_apps'].' 项':'' ?>。</p><?php endif; ?>
-<p class="xs-muted">此确认只对当前源及其预览状态有效，5 分钟后失效；目录、应用或共享关系变化后需要重新预览。取消不会更改任何数据。</p>
+<p>将删除此源及全部 <strong><?=number_format($impact['items'])?></strong> 条目录记录。<?php if($impact['subscribed']): ?>其中 <?=number_format($impact['subscribed'])?> 项已订阅，删除后无法恢复订阅选择。<?php endif; ?></p>
+<?php if(!$impact['local_apps']): ?>
+<p>此源没有关联的本地应用。删除后不会生成清单，也不会影响应用中心或其他订阅源。</p>
+<?php else: ?>
+<p>关联的本地应用共 <?=number_format($impact['local_apps'])?> 项。<?php if(!$impact['delete_apps']): ?>没有可同时删除的独有应用。<?php endif; ?></p>
+<?php if($impact['shared_apps'] || $impact['protected_apps']): ?><p class="xs-muted">保留共享应用 <?=number_format($impact['shared_apps'])?> 项，以及手动添加或关联、已修改或来源不明的应用 <?=number_format($impact['protected_apps'])?> 项。</p><?php endif; ?>
+<?php if($impact['names']): ?><p class="xs-muted">可删除的本地应用：<?=xgps_h(implode('、',$impact['names']))?><?= $impact['delete_apps']>10?' 等 '.number_format($impact['delete_apps']).' 项':'' ?>。</p><?php endif; ?>
+<?php endif; ?>
+<p class="xs-muted">确认有效期为 5 分钟。目录、应用或共享关系变化后需重新预览。</p>
 <form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('',$view); xgps_binding_fields($source); xgps_hidden('remove_ticket',$removePreview['token']); ?>
-<label class="xs-enable wide"><input class="xs-check" type="checkbox" name="delete_subscribed_apps" value="1" data-remove-apps data-delete-count="<?=(int)$removePreview['counts']['delete_apps']?>" <?= !$removePreview['counts']['delete_apps']?'disabled':'' ?>>同时删除此源可清理的独有应用（<?=(int)$removePreview['counts']['delete_apps']?> 项）</label>
-<p class="xs-muted wide" data-remove-warning><?php if($removePreview['counts']['local_apps']): ?>不勾选将保留本地应用，关联清单可在「已删除的订阅源」中查看。<?php if($removePreview['counts']['delete_apps']): ?>勾选后将永久删除上述可清理的应用，无法撤销。<?php endif; ?><?php else: ?>此源没有已订阅且关联的本地应用，删除后不会生成清单。<?php endif; ?></p>
+<?php if($impact['delete_apps']): ?>
+<label class="xs-enable wide"><input class="xs-check" type="checkbox" name="delete_subscribed_apps" value="1" data-remove-apps data-delete-count="<?=number_format($impact['delete_apps'])?>">同时删除此源可清理的独有应用（<?=number_format($impact['delete_apps'])?> 项）</label>
+<p class="xs-muted wide" data-remove-warning>勾选后将永久删除上述独有应用。未勾选时保留本地应用，可在「已删除的订阅源」查看清单。</p>
+<?php elseif($impact['local_apps']): ?><p class="xs-muted wide">保留的应用可在「已删除的订阅源」查看清单。</p><?php endif; ?>
 <div class="xs-row wide"><button class="btn btn-secondary" type="submit" name="action" value="remove_cancel">取消，保留订阅源</button>
-<button class="btn xs-confirm" type="submit" name="action" value="remove_confirm" data-remove-confirm>确认删除此订阅源</button></div></form>
+<button class="btn xs-confirm" type="submit" name="action" value="remove_confirm" data-remove-confirm><?=$deleteCaption?></button></div></form>
 </section><?php endif; ?>
 <section class="xs-panel">
 <h3>选择 App</h3><p class="xs-muted">已订阅的应用会随上游更新。待选择的应用只存在于此目录；不订阅的应用不会自动加回。新应用入库时优先匹配已有同名分组，未匹配则使用默认分组。</p>
@@ -544,9 +597,21 @@ else echo xgps_h($item['bundle']);
 <script>
 (function(){
     // Local UI hint only. Every save is validated again against the real source in PHP.
+    var feedProxies=<?=json_encode(XgpSubscriptionEngine::cdnFeedProxies(),JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT)?>.map(function(host){return 'https://'+host+'/';});
+    function feedProxyPrefix(value){
+        var lower=value.toLowerCase();
+        return feedProxies.find(function(prefix){return lower.startsWith(prefix);})||'';
+    }
+    function directGithub(value){return /^https:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test(value);}
     function githubFile(value){
+        if(value.length>2048)return false;
+        var prefix=feedProxyPrefix(value);
+        if(prefix){
+            value=value.slice(prefix.length);
+            if(!directGithub(value))return false;
+        }
         var match=/^https:\/\/(raw\.githubusercontent\.com|github\.com|cdn\.jsdelivr\.net)\/([^\s?#\\]+)$/i.exec(value);
-        if(!match||value.length>2048)return false;
+        if(!match)return false;
         try{if(/(?:gh[pousr]_|github_pat_)/i.test(decodeURIComponent(value)))return false;}catch(e){return false;}
         var host=match[1].toLowerCase(), p=match[2].split('/'), owner,repo,ref;
         if(p.length<4)return false;
@@ -598,6 +663,78 @@ else echo xgps_h($item['bundle']);
     var addition=document.getElementById('xs-add-source');
     if(addition){
         var collapse=addition.querySelector('[data-collapse-source]');
+        var addForm=addition.querySelector('form');
+        var initial=addForm.elements.initial_policy, later=addForm.elements.policy;
+        function describePolicy(){
+            var first=initial.value==='auto'?'首批应用将全部订阅。':'首批应用将放入「待选择」。';
+            var next=later.value==='auto'?'后续新发现的应用将自动订阅。':'后续新增应用将放入「待选择」。';
+            addForm.querySelector('[data-initial-hint]').textContent=first+next;
+        }
+        initial.addEventListener('change',describePolicy);
+        later.addEventListener('change',describePolicy);
+        describePolicy();
+        if(window.fetch && window.AbortController && window.FormData){
+            var pendingAdd=false;
+            addForm.addEventListener('submit',async function(ev){
+                ev.preventDefault();
+                if(pendingAdd)return;
+                var body=new FormData(addForm);
+                body.set('inline_add','1');
+                var submit=addForm.querySelector('button[type=submit]');
+                var feedback=addForm.querySelector('.xs-add-status');
+                var controller=new AbortController(), redirecting=false;
+                var started=Date.now();
+                var pendingFields=Array.from(addForm.querySelectorAll('input:enabled,select:enabled,button:enabled'));
+                pendingAdd=true;
+                pendingFields.forEach(function(field){field.disabled=true;});
+                addForm.setAttribute('aria-busy','true');
+                submit.textContent='正在添加…';
+                feedback.hidden=false;
+                feedback.classList.remove('error');
+                function showProgress(){
+                    var seconds=Math.floor((Date.now()-started)/1000);
+                    feedback.textContent=seconds<6?'正在读取订阅并核对应用，请勿重复提交。':
+                        '已等待 '+seconds+' 秒。读取大文件、切换备用线路或等待当前检测批次结束都可能需要一些时间。';
+                }
+                showProgress();
+                var tick=setInterval(showProgress,1000);
+                var limit=setTimeout(function(){controller.abort();},110000);
+                try{
+                    var res=await fetch(addForm.getAttribute('action'),{
+                        method:'POST',body:body,credentials:'same-origin',cache:'no-store',
+                        signal:controller.signal,headers:{Accept:'application/json'}
+                    });
+                    if(res.status===403 || res.redirected){
+                        feedback.textContent='登录或页面验证已失效，请刷新订阅源管理后重试。';
+                    }else if((res.headers.get('Content-Type')||'').includes('application/json')){
+                        var data=await res.json();
+                        if(res.ok && data.added && typeof data.next==='string' && /^subscriptions\.php\?src=\d+(&per_page=\d+)?$/.test(data.next)){
+                            feedback.textContent='添加成功，正在打开订阅源…';
+                            window.location.assign(data.next);
+                            redirecting=true;
+                            return;
+                        }
+                        feedback.textContent=data.error||'未收到添加结果，请先查看源列表，避免重复添加。';
+                    }else{
+                        feedback.textContent='服务器没有返回添加结果（HTTP '+res.status+'）。请先查看源列表，确认未添加后再重试。';
+                    }
+                }catch(err){
+                    feedback.textContent=(controller.signal.aborted?'等待服务器响应超时。':'网络中断或响应异常。')+'请先查看源列表，确认未添加后再重试。';
+                }finally{
+                    clearTimeout(limit);
+                    clearInterval(tick);
+                    if(!redirecting){
+                        pendingAdd=false;
+                        pendingFields.forEach(function(field){field.disabled=false;});
+                        addForm.removeAttribute('aria-busy');
+                        feedback.classList.add('error');
+                        addition.open=true;
+                        submit.textContent='重新读取并添加';
+                        feedback.scrollIntoView({block:'nearest'});
+                    }
+                }
+            });
+        }
         collapse.hidden=false;
         collapse.addEventListener('click',function(){
             addition.open=false;
@@ -617,7 +754,8 @@ else echo xgps_h($item['bundle']);
     var removeApps=document.querySelector('[data-remove-apps]');
     if(removeApps){
         var removeButton=removeApps.form.querySelector('[data-remove-confirm]');
-        function updateRemoval(){removeButton.textContent=removeApps.checked?'确认删除源和 '+removeApps.dataset.deleteCount+' 个 App':'确认删除此订阅源，保留 App';}
+        var keepCaption=removeButton.textContent;
+        function updateRemoval(){removeButton.textContent=removeApps.checked?'确认删除订阅源及 '+removeApps.dataset.deleteCount+' 个独有应用':keepCaption;}
         removeApps.addEventListener('change',updateRemoval);updateRemoval();
         removeApps.form.addEventListener('submit',function(event){
             if(event.submitter && event.submitter.value==='remove_confirm' && removeApps.checked && !confirm('将永久删除此订阅源及 '+removeApps.dataset.deleteCount+' 个独有应用。共享、手动添加或关联、已修改及来源不明的应用均会保留。确认继续？'))event.preventDefault();

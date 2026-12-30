@@ -2738,6 +2738,8 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
         var currentSearch = region.hasAttribute('data-search') ? region.getAttribute('data-search') : (currentUrl.searchParams.get('search') || '');
         var lastPage = pageNumber(region.getAttribute('data-page') || currentUrl.searchParams.get('page') || '1');
         var loadedUrls = new Set();
+        var batchSize = <?php echo (int)$perPage; ?>;
+        var pending = [];
         var busy = false;
         var idleMarkup = button.innerHTML;
 
@@ -2807,10 +2809,60 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
             setComplete();
         }
 
+        async function readPage(request, signal) {
+            var response = await fetch(request.url.href, {
+                method: 'GET',
+                credentials: 'same-origin',
+                redirect: 'error',
+                cache: 'no-store',
+                headers: { 'Accept': 'text/html' },
+                signal: signal
+            });
+            if (!response.ok) {
+                throw new Error('服务器暂时无法提供下一页（' + response.status + '）。');
+            }
+            var responseUrl = new URL(response.url);
+            if (responseUrl.origin !== currentUrl.origin || responseUrl.pathname !== '/app.php' ||
+                    response.redirected) {
+                throw new Error('服务器返回了非应用列表页面。');
+            }
+            var contentType = response.headers.get('Content-Type') || '';
+            if (contentType && !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|\s*$)/i.test(contentType)) {
+                throw new Error('服务器返回的内容格式不正确。');
+            }
+
+            var html = await response.text();
+            var pageDocument = new DOMParser().parseFromString(html, 'text/html');
+            var nextRegion = pageDocument.getElementById('xgp-catalog-region');
+            var nextGrid = nextRegion && nextRegion.querySelector('#xgp-app-grid');
+            if (!nextRegion || !nextGrid || !nextRegion.querySelector('.xgp-result-heading')) {
+                throw new Error('下一页缺少完整的应用列表结构。');
+            }
+            if (nextRegion.getAttribute('data-sort') !== currentSort ||
+                    nextRegion.getAttribute('data-type') !== currentType ||
+                    nextRegion.getAttribute('data-search') !== currentSearch ||
+                    pageNumber(nextRegion.getAttribute('data-page')) !== request.page) {
+                throw new Error('返回的列表与当前筛选或排序不一致，请刷新页面。');
+            }
+
+            var incomingCards = directCards(nextGrid);
+            var nextButton = nextRegion.querySelector('#xgp-load-more');
+            if (nextButton && nextButton.tagName !== 'BUTTON') {
+                throw new Error('下一页加载控件格式不正确。');
+            }
+            var followingUrl = nextButton ? (nextButton.getAttribute('data-next-url') || '').trim() : '';
+            var following = followingUrl ? validatePageUrl(followingUrl, request.page) : null;
+            if (incomingCards.length === 0 && following) {
+                throw new Error('下一页没有应用卡片，请稍后重试。');
+            }
+
+            return { cards: incomingCards, following: following };
+        }
+
         button.addEventListener('click', async function () {
             if (busy || button.disabled) return;
-            var rawNextUrl = button.getAttribute('data-next-url') || '';
-            if (!rawNextUrl.trim()) {
+            var rawNextUrl = (button.getAttribute('data-next-url') || '').trim();
+            if (!rawNextUrl && pending.length === 0) {
                 setComplete();
                 return;
             }
@@ -2830,76 +2882,49 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
             }, 20000);
 
             try {
-                var request = validatePageUrl(rawNextUrl, lastPage);
-                var response = await fetch(request.url.href, {
-                    method: 'GET',
-                    credentials: 'same-origin',
-                    redirect: 'error',
-                    cache: 'no-store',
-                    headers: { 'Accept': 'text/html' },
-                    signal: controller.signal
-                });
-                if (!response.ok) {
-                    throw new Error('服务器暂时无法提供下一页（' + response.status + '）。');
+                // Keep a verified page in memory if the following request fails.
+                // A moving catalog can repeat IDs across page boundaries.
+                var existing = directCards(grid);
+                var wanted = batchSize - (existing.length % batchSize);
+                var seenIds = new Set(existing.concat(pending).map(cardId));
+                var following = rawNextUrl ? validatePageUrl(rawNextUrl, lastPage) : null;
+                var reads = 0;
+                while (pending.length < wanted && following && reads < 4) {
+                    var request = following;
+                    var result = await readPage(request, controller.signal);
+                    var fresh = [];
+                    result.cards.forEach(function (card) {
+                        var id = cardId(card);
+                        if (seenIds.has(id)) return;
+                        seenIds.add(id);
+                        fresh.push(document.importNode(card, true));
+                    });
+                    pending = pending.concat(fresh);
+                    lastPage = request.page;
+                    loadedUrls.add(request.url.href);
+                    following = result.following;
+                    if (following) button.setAttribute('data-next-url', following.url.pathname + following.url.search);
+                    else button.removeAttribute('data-next-url');
+                    reads += 1;
                 }
-                var responseUrl = new URL(response.url);
-                if (responseUrl.origin !== currentUrl.origin || responseUrl.pathname !== '/app.php' ||
-                        response.redirected) {
-                    throw new Error('服务器返回了非应用列表页面。');
+                // Bound work on heavily reordered feeds, without losing partial results.
+                if (following && pending.length < wanted) {
+                    button.innerHTML = idleMarkup;
+                    status.textContent = '列表有变化，已保留新应用，请继续加载。';
+                    return;
                 }
-                var contentType = response.headers.get('Content-Type') || '';
-                if (contentType && !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|\s*$)/i.test(contentType)) {
-                    throw new Error('服务器返回的内容格式不正确。');
-                }
-
-                var html = await response.text();
-                var pageDocument = new DOMParser().parseFromString(html, 'text/html');
-                var nextRegion = pageDocument.getElementById('xgp-catalog-region');
-                var nextGrid = nextRegion && nextRegion.querySelector('#xgp-app-grid');
-                if (!nextRegion || !nextGrid || !nextRegion.querySelector('.xgp-result-heading')) {
-                    throw new Error('下一页缺少完整的应用列表结构。');
-                }
-                if (nextRegion.getAttribute('data-sort') !== currentSort ||
-                        nextRegion.getAttribute('data-type') !== currentType ||
-                        nextRegion.getAttribute('data-search') !== currentSearch ||
-                        pageNumber(nextRegion.getAttribute('data-page')) !== request.page) {
-                    throw new Error('返回的列表与当前筛选或排序不一致，请刷新页面。');
-                }
-
-                var incomingCards = directCards(nextGrid);
-                var nextButton = nextRegion.querySelector('#xgp-load-more');
-                if (nextButton && nextButton.tagName !== 'BUTTON') {
-                    throw new Error('下一页加载控件格式不正确。');
-                }
-                var followingUrl = nextButton ? (nextButton.getAttribute('data-next-url') || '').trim() : '';
-                var following = followingUrl ? validatePageUrl(followingUrl, request.page) : null;
-                if (incomingCards.length === 0 && following) {
-                    throw new Error('下一页没有应用卡片，请稍后重试。');
-                }
-
-                // Validate and prepare the whole response before changing the visible list.
-                var seenIds = new Set(directCards(grid).map(cardId));
                 var fragment = document.createDocumentFragment();
-                var addedCount = 0;
-                incomingCards.forEach(function (card) {
-                    var id = cardId(card);
-                    if (seenIds.has(id)) return;
-                    seenIds.add(id);
-                    // Import the existing card with its original showAppModal onclick attribute.
-                    fragment.appendChild(document.importNode(card, true));
-                    addedCount += 1;
+                var batch = pending.slice(0, wanted);
+                batch.forEach(function (card) {
+                    fragment.appendChild(card);
                 });
 
                 grid.appendChild(fragment);
-                lastPage = request.page;
-                loadedUrls.add(request.url.href);
-                var totalCount = directCards(grid).length;
-                if (following) {
-                    button.setAttribute('data-next-url', following.url.pathname + following.url.search);
+                pending = pending.slice(batch.length);
+                var totalCount = existing.length + batch.length;
+                if (following || pending.length) {
                     button.innerHTML = idleMarkup;
-                    status.textContent = addedCount > 0
-                        ? '已加载 ' + addedCount + ' 个应用，当前共 ' + totalCount + ' 个。'
-                        : '本页应用已在列表中，当前共 ' + totalCount + ' 个，可继续加载下一页。';
+                    status.textContent = '本次新增 ' + batch.length + ' 个应用，已显示 ' + totalCount + ' 个。';
                 } else {
                     setComplete('已加载全部应用，当前共 ' + totalCount + ' 个。');
                 }
@@ -2913,7 +2938,7 @@ function xgpCatalogDate($value, DateTimeZone $zone) {
                 busy = false;
                 button.removeAttribute('aria-busy');
                 region.removeAttribute('aria-busy');
-                button.disabled = !(button.getAttribute('data-next-url') || '').trim();
+                button.disabled = !pending.length && !(button.getAttribute('data-next-url') || '').trim();
             }
         });
     }

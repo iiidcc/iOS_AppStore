@@ -6,7 +6,8 @@ function xgps_multi_options():?array {
     if(!isset($_POST['priority']))return null; // pre-upgrade forms keep existing settings
     $p=xgps_revision($_POST['priority']);
     if($p===null || $p>999)throw new XgpsFormException('优先级应为 0 至 999 的整数。');
-    return ['priority'=>$p,'probe'=>xgps_scalar($_POST,'probe')==='1'];
+    return ['priority'=>$p,'probe'=>xgps_scalar($_POST,'probe')==='1',
+        'probe_cdn'=>xgps_scalar($_POST,'probe_cdn')==='1' && xgps_scalar($_POST,'cdn_enabled')==='1'];
 }
 function xgps_multi_post($engine,string $action,array $view):void {
     if($action==='multi_save'){
@@ -117,7 +118,7 @@ function xgps_multi_status(array $s,array $cfg,array $stats):void {
 <div class="xm-badges xs-muted">目录 <?=(int)$stats['total']?> 项　已订阅 <?=(int)$stats['selected']?>　待选择 <?=(int)$stats['pending']?>　上游缺失 <?=(int)$stats['absent']?></div>
 <div class="xm-band <?=$on?'good':''?>"><div class="xm-badges"><b>优先级 <?=$s['priority']?></b><span>下载地址检测</span>
 <span class="xm-pill <?=$on?'on':''?>"><?=$on?'已开启':(!$s['probe']?'此源关闭':(!$s['enabled']?'已暂停':(!$cfg['enabled']?'多源未开启':'总开关关闭')))?></span></div>
-<span><?=$on?'仅分批检查已订阅的应用':'不会检测此源的下载链接'?></span></div>
+<span><?=$on?(!empty($s['probe_cdn'])?'按下载规则检测 · 仅已订阅应用':'检测原链接 · 仅已订阅应用'):'不会检测此源的下载链接'?></span></div>
 <?php }
 function xgps_multi_switch($name,$title,$yes):void { ?>
 <label class="xm-check"><input type="checkbox" name="<?=xgps_h($name)?>" value="1" <?=$yes?'checked':''?> role="switch"><?=xgps_h($title)?></label>
@@ -307,10 +308,10 @@ function xgps_cdn_options(bool $preview=false):?array {
     $fields=['host'=>'','kind'=>'jsdelivr','enabled'=>'0','origin'=>''];
     foreach($fields as $key=>$default){
         $v=$_POST['cdn_'.$key]??$default;
-        if(!is_string($v)||strlen($v)>264)throw new XgpsFormException('请检查下载 CDN 设置。');
+        if(!is_string($v)||strlen($v)>264)throw new XgpsFormException('请检查 CDN 设置。');
         $fields[$key]=$v;
     }
-    if(!in_array($fields['enabled'],['1','0'],true))throw new XgpsFormException('下载 CDN 开关无效。');
+    if(!in_array($fields['enabled'],['1','0'],true))throw new XgpsFormException('CDN 开关无效。');
     $fields['enabled']=(int)$fields['enabled'];
     // Keep the neutral, disabled storage representation for an untouched
     // preset, so saving an unrelated field never creates a CDN table.
@@ -319,9 +320,15 @@ function xgps_cdn_options(bool $preview=false):?array {
     return $fields;
 }
 
-function xgps_cdn_fields(?string $url,array $cdn):void {
+function xgps_cdn_fields(?string $url,array $cdn,bool $probeCdn=false):void {
     $new=$url===null;
-    $can=!$new && XgpSubscriptionEngine::cdnSourceEligible($url);
+    $feed=$new?null:XgpSubscriptionEngine::cdnFeedOrigin($url);
+    $can=!$new && XgpSubscriptionEngine::cdnDownloadsAllowed($url);
+    $proxied=$feed!==null && $feed!==$url;
+    $feedType='other';
+    if($proxied)$feedType='proxy';
+    elseif($feed!==null && stripos($url,'https://cdn.jsdelivr.net/')===0)$feedType='jsdelivr';
+    elseif($feed!==null)$feedType=XgpSubscriptionEngine::cdnFilePath($url,true)===null?'release':'raw';
     // Preselect both providers only on an unconfigured source. Existing
     // enabled sources and saved custom domains retain their original type.
     $preset=!$cdn || $cdn===['enabled'=>0,'kind'=>'jsdelivr','host'=>'cdn.jsdelivr.net','origin'=>''];
@@ -332,26 +339,31 @@ function xgps_cdn_fields(?string $url,array $cdn):void {
     static $styles=false;
     if(!$styles){xgps_cdn_style();$styles=true;}
 ?>
-<div class="wide xm-cdn" <?=$new?'data-cdn-new':''?>>
+<div class="wide xm-cdn" <?=$new?'data-cdn-new':''?> data-feed-type="<?=$feedType?>">
 <div class="xm-top"><label class="xm-check">
 <input name="cdn_enabled" type="checkbox" role="switch" value="1" <?=$can?'':'disabled'?> <?=$on?'checked':''?>>
-应用下载 CDN 加速</label>
-<span class="xm-pill <?=$can?'blue':''?>" data-cdn-tag><?=$can?'GitHub 来源':($new?'请先填写订阅地址':'不支持此源')?></span>
+智能 CDN 加速</label>
+<span class="xm-pill <?=$can?'blue':''?>" data-cdn-tag><?=$can?($feed===null?'仅加速 GitHub 下载':($proxied?'GitHub · 目录走代理':'GitHub 来源')):($new?'请先填写订阅地址':'不支持此源')?></span>
 </div>
-<p class="xs-muted" data-cdn-note <?=$can?'hidden':''?>>仅支持公开的 GitHub 仓库文件或 Releases 订阅地址。其他来源保持原链。</p>
+<p class="xs-muted" data-cdn-note <?=$can?'hidden':''?>>填写原始 HTTPS 地址即可。自动识别公开的 GitHub 目录和应用链接，其他地址保持原样。</p>
 <div data-cdn-editor <?=$can?'':'hidden'?>>
+<p class="xs-muted" data-role="transport" aria-live="polite"></p>
 <div class="xc-setup">
 <label class="xs-field">CDN 类型
-<select name="cdn_kind" <?=$can?'':'disabled'?>><?php xgps_price_options(['jsdelivr'=>'jsDelivr · 仓库文件','ghproxy'=>'GitHub 加速 · 含 Releases','auto'=>'智能分流 · 仓库与 Releases'],$kind); ?></select>
+<select name="cdn_kind" <?=$can?'':'disabled'?>><?php xgps_price_options(['auto'=>'智能加速（推荐）','jsdelivr'=>'jsDelivr 加速','ghproxy'=>'GitHub 代理加速'],$kind); ?></select>
 </label>
 <label class="xs-field"><span data-role="primary"><?=$kind==='ghproxy'?'GitHub 加速域名':'jsDelivr 域名'?></span>
 <input name="cdn_host" maxlength="263" value="<?=xgps_h($host)?>" autocomplete="off" autocapitalize="off" spellcheck="false" <?=$can?'':'disabled'?>>
 </label>
-<label class="xs-field" data-role="secondary" <?=$kind==='auto'?'':'hidden'?>>Releases 加速域名
+<label class="xs-field" data-role="secondary" <?=$kind==='auto'?'':'hidden'?>>GitHub 加速域名
 <input name="cdn_origin" maxlength="263" value="<?=xgps_h($origin)?>" autocomplete="off" autocapitalize="off" spellcheck="false" <?=$can&&$kind==='auto'?'':'disabled'?>>
 </label>
 </div>
 <p class="xs-muted" data-role="description"></p>
+<div class="xc-probe" data-role="probe-control" hidden>
+<?php xgps_multi_switch('probe_cdn','下载地址检测也使用 CDN',$probeCdn); ?>
+<span class="xs-muted" data-role="probe-note"></span>
+</div>
 <div class="xc-bar">
 <button type="button" class="btn btn-secondary btn-sm" data-role="preview"><?=$new?'预览转换示例':'预览转换效果'?></button>
 <span class="xs-muted"><?=$new?'使用示例文件，不读取此源':'仅使用本站已同步的目录'?> · 按开启后预览，不保存、不测速</span>
@@ -362,14 +374,16 @@ function xgps_cdn_fields(?string $url,array $cdn):void {
 <div class="xc-bar xc-between"><strong><?=$new?'转换示例':'转换效果预览'?></strong>
 <button type="button" class="xm-link" data-role="close">收起预览</button></div>
 <p class="xc-summary" data-role="summary" role="status"></p>
+<div data-role="feed-preview"></div>
 <div data-role="sample"></div>
 <?php if(!$new): ?>
 <button type="button" data-role="expand" class="xm-link" aria-expanded="false">查看转换明细 ↓</button>
 <div data-role="details" hidden>
 <div class="xc-tools">
-<input type="search" data-role="query" maxlength="80" placeholder="搜索应用名称" aria-label="搜索应用名称">
+<input type="search" data-role="query" maxlength="80" placeholder="搜索应用名称或下载域名" aria-label="搜索应用名称或下载域名">
 <select data-role="filter" aria-label="筛选转换结果">
 <option value="all">全部应用</option><option value="converted">可转换</option><option value="original">保留原链</option>
+<option value="jsdelivr">jsDelivr 加速</option><option value="ghproxy">GitHub 代理加速</option>
 <option value="release">Releases 附件</option><option value="raw">仓库文件</option>
 </select>
 <button type="button" class="btn btn-secondary btn-sm" data-role="search">搜索</button>
