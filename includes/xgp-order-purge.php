@@ -9,7 +9,7 @@ require_once __DIR__.'/xgp-payment-dedupe.php';
 function xgpPayPurgeTables($db): array
 {
     $tables=[];
-    foreach (['xgp_mail_jobs','xgp_mail_orders','xgp_pay_order_ids','xgp_opc_orders'] as $name) {
+    foreach (['xgp_mail_jobs','xgp_mail_orders','xgp_pay_order_ids','xgp_opc_orders','xgp_opc_recovery'] as $name) {
         if (xgpCardMetaTableExists($db,$name)) $tables[$name]=$db->getTable($name);
     }
     return $tables;
@@ -62,7 +62,7 @@ function xgpPayPurgeHold(array $r, int $now, array $windows): string
         // PAID is not terminal: access may still be pending. Even a cancelled
         // WAITING order is polled for 180 seconds after its provider deadline.
         if (!in_array($r['phase'],['WAITING','FAILED','EXPIRED'],true) || $r['trade_ref']!==null) return 'review';
-        return max($end,(int)$r['deadline'])+180>$now?'window':'';
+        return max(max($end,(int)$r['deadline'])+180,(int)($r['recovery_until']??0))>$now?'window':'';
     }
     if (isset($r['phase'])) return 'review';
     if ($route==='alipay') {
@@ -102,6 +102,10 @@ function xgpPayPurgeBatch($db, array $tables, ?array $numbers, string $after, bo
     $cancel=$db->getTable('xgp_pay_cancel');
     $actions=$db->getTable('xgp_pay_actions');
     $extra=$join='';
+    if (isset($tables['xgp_opc_recovery'])) {
+        $join.=' LEFT JOIN '.$tables['xgp_opc_recovery'].' recovery ON recovery.order_no=o.order_no';
+        $extra.=',recovery.until_at AS recovery_until';
+    }
     if (isset($tables['xgp_opc_orders'])) {
         $join.=' LEFT JOIN '.$tables['xgp_opc_orders'].' p ON p.order_no=o.order_no';
         $extra.=',p.channel AS opc_channel,p.phase,p.deadline,p.lease_until,p.trade_ref,p.request_hash';
@@ -208,7 +212,7 @@ function xgpPayPurgeExecute($db, array $preview): array
         $tables=xgpPayPurgeTables($db);
         $windows=xgpPayPurgeWindows($db);
         $children=['xgp_pay_actions','xgp_pay_matches','xgp_pay_cancel','xgp_pay_terms'];
-        foreach (['xgp_mail_orders','xgp_pay_order_ids','xgp_opc_orders'] as $name) {
+        foreach (['xgp_mail_orders','xgp_pay_order_ids','xgp_opc_orders','xgp_opc_recovery'] as $name) {
             if (isset($tables[$name])) $children[]=$name;
         }
         foreach (array_chunk($preview['targets'],100,true) as $expected) {

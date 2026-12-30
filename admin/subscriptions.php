@@ -24,8 +24,11 @@ function xgps_view(array $input) {
     $state = xgps_scalar($input, 'state');
     $search = xgps_scalar($input, 'q');
     $size = xgps_id($input['per_page'] ?? null);
+    $tab = xgps_scalar($input,'tab');
+    $cause = xgps_scalar($input,'cause');
     return [
-        'tab'=>in_array(xgps_scalar($input,'tab'),['aggregate','issues','history','multi','archive'],true)?xgps_scalar($input,'tab'):'',
+        'tab'=>in_array($tab,['aggregate','issues','history','multi','archive'],true)?$tab:'',
+        'cause'=>in_array($tab,['issues','aggregate'],true) && isset(xgps_probe_filters($tab)[$cause]) ? $cause : '',
         'src'=>xgps_id($input['src'] ?? null),
         'state'=>in_array($state, ['pending','subscribed','excluded'], true) ? $state : '',
         'q'=>strlen($search) <= 400 ? $search : '',
@@ -36,7 +39,7 @@ function xgps_view(array $input) {
 function xgps_link(array $view, array $overrides = []) {
     $v = array_replace($view, $overrides);
     $params = [];
-    foreach (['src','state','q','page','tab','per_page'] as $k) {
+    foreach (['src','state','cause','q','page','tab','per_page'] as $k) {
         if (isset($v[$k]) && $v[$k] !== '' && !($k === 'src' && !$v[$k]) && !($k === 'page' && (int)$v[$k] === 1)) $params[$k]=$v[$k];
     }
     return 'subscriptions.php' . ($params ? '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986) : '');
@@ -301,7 +304,7 @@ try {
                 $run=$engine->runMulti([],false,false);
                 $task=$engine->queueMultiSource($view['src']);
                 if($task)$engine->kickMultiWorker();
-                xgps_finish($view,'ok','目录已更新，新发现 '.$result['discovered'].' 项。'.xgps_summary($run).($task?'待入库的已订阅应用已加入自动检测与入库任务。':'已按现有检测结果完成聚合。'));
+                xgps_finish($view,'ok','目录已更新，新发现 '.$result['discovered'].' 项。'.xgps_summary($run).($task && in_array($task['state'],['active','paused'],true)?'请在检测进度中查看新增订阅与换址处理情况。':'已按现有检测结果完成聚合。'));
             }
             xgps_finish($view, !empty($result['conflicts']) ? 'note':'ok', '已同步。新发现 ' . (int)($result['discovered'] ?? 0) . ' 项。' . xgps_summary($result));
         }
@@ -326,7 +329,7 @@ try {
         $sources = $engine->sources();
         $mc=$engine->multiSettings();
         $ms=$engine->multiSources();
-        if($view['tab']==='aggregate'||$view['tab']==='issues'||$view['tab']==='multi')$catalog=$engine->multiCatalog();
+        if($view['tab']==='aggregate'||$view['tab']==='issues'||$view['tab']==='multi')$catalog=$engine->multiAdminCatalog();
         if($view['tab']==='history')$history=$engine->multiHistory($view['page'],$pageSize);
         if($view['tab']==='archive')$archive=xgps_archive_data($engine,$view);
         if(!$view['tab']){

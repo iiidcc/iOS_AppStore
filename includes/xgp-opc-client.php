@@ -11,6 +11,15 @@ function xgpOpcKey(#[\SensitiveParameter] string $key): string
     return $key;
 }
 
+// A fixed classification only. Never persist raw platform errors, URLs or credentials.
+final class XgpOpcFault extends InvalidArgumentException {
+    public string $diagnostic;
+    public function __construct(string $message,int $status,string $diagnostic) {
+        $this->diagnostic=$diagnostic;
+        parent::__construct($message,$status);
+    }
+}
+
 function xgpOpcRequest(#[\SensitiveParameter] string $key, string $path, ?array $body = null): array
 {
     $key = xgpOpcKey($key);
@@ -37,6 +46,7 @@ function xgpOpcRequest(#[\SensitiveParameter] string $key, string $path, ?array 
         $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if (!is_string($json)) throw new InvalidArgumentException('一人付请求格式无效。');
     }
+    $errno=0;
     if (!function_exists('curl_init') || !function_exists('curl_exec')
         || !function_exists('curl_setopt_array') || !function_exists('curl_getinfo')) {
         throw new InvalidArgumentException('使用一人付需要启用 PHP cURL 扩展。');
@@ -70,13 +80,14 @@ function xgpOpcRequest(#[\SensitiveParameter] string $key, string $path, ?array 
         }
         // Do not follow redirects or retry a possibly accepted purchase.
         $ok = $ch !== false && @curl_setopt_array($ch, $opts) && @curl_exec($ch) !== false;
+        if (!$ok && $ch!==false && function_exists('curl_errno')) $errno=curl_errno($ch);
         $http = $ok ? (int)curl_getinfo($ch, CURLINFO_HTTP_CODE) : 0;
     } catch (Throwable $e) {
         $http = 0;
     } finally {
         unset($ch, $opts);
     }
-    if ($tooLarge) throw new InvalidArgumentException('一人付响应过大，无法确认结果。');
+    if ($tooLarge) throw new XgpOpcFault('一人付响应过大，无法确认结果。',0,'响应超过大小限制');
     if ($http < 200 || $http >= 300) {
         $reason = match ($http) {
             0 => '连接超时或加密连接失败，尚未确认结果',
@@ -89,12 +100,18 @@ function xgpOpcRequest(#[\SensitiveParameter] string $key, string $path, ?array 
             501 => '接口尚未开放',
             default => '平台未确认本次操作',
         };
-        throw new InvalidArgumentException('一人付：' . $reason . '。', $http);
+        $diagnostic=$http ? "HTTP $http · ".$reason : match ($errno) {
+            6=>'域名解析失败',7=>'无法建立连接',28=>'连接或读取超时',
+            35,51,60,77=>'TLS 握手或证书校验失败',52,56=>'连接中断或响应为空',
+            default=>'未取得 HTTP 响应'
+        };
+        throw new XgpOpcFault('一人付：' . $reason . '。', $http,$diagnostic);
     }
     if (str_starts_with($raw, "\xef\xbb\xbf")) $raw = substr($raw, 3);
     $data = json_decode($raw, true, 32, JSON_BIGINT_AS_STRING);
     if (!is_array($data) || !str_starts_with(ltrim($raw), '{') || !empty($data['error_code']) || !empty($data['error'])) {
-        throw new InvalidArgumentException('一人付响应异常，尚未确认结果。');
+        throw new XgpOpcFault('一人付响应异常，尚未确认结果。',$http,
+            !is_array($data)||!str_starts_with(ltrim($raw),'{')?'响应不是有效的 JSON 对象':'平台返回业务错误');
     }
     return $data;
 }

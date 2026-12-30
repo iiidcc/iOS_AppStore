@@ -6,6 +6,7 @@ require_once __DIR__.'/xgp-opc-orders.php';
 // Independent encrypted slots. Nothing here writes the Alipay profiles,
 // global purchase switch, source settings, or the site's SMTP settings.
 function xgpOpcEnsure($db):void {
+    xgpOpcRecoveryEnsure($db);
     $t=$db->getTable('xgp_opc_orders');
     $sqlite=xgpMailSqlite($db);
     $end=$sqlite?'':', INDEX opc_due(phase,next_at), INDEX opc_user(uid,phase) ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
@@ -73,8 +74,7 @@ function xgpOpcConnect($db,#[\SensitiveParameter] string $key):void {
             return;
         }
         if ($c['enabled']) throw new InvalidArgumentException('请先停用一人付再切换项目。');
-        $t=$db->getTable('xgp_opc_orders');
-        if (xgpPaySql($db,"SELECT 1 FROM $t WHERE phase IN ('UNKNOWN','WAITING','PAID') AND deadline>? LIMIT 1",[time()-180])->fetchColumn())
+        if (xgpOpcOutstanding($db))
             throw new InvalidArgumentException('还有一人付订单等待核验，暂不能更换项目。');
         xgpPayWrite($db,'opc_key',['channel'=>$channel,'key'=>$key]);
         xgpPayWrite($db,'opc',['channel'=>$channel,'enabled'=>false,'name'=>$c['name'],'description'=>$c['description'],

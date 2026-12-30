@@ -373,6 +373,14 @@ function xgpPayProofUsed($db, string $number, string $logId, string $tradeId='')
     // number. Neither spelling may re-use a receipt, in either direction.
     $ids = array_values(array_diff(array_unique([trim($logId),trim($tradeId)]),['']));
     if (!$ids) throw new LogicException('缺少收款凭证。');
+    // An OPC transaction can be reserved while duration access is still pending.
+    if (xgpPaymentDedupeExists($db,true)) {
+        $opc=$db->getTable('xgp_opc_orders');
+        foreach ($ids as $proof) {
+            if (xgpPaySql($db,"SELECT 1 FROM $opc WHERE trade_ref=? AND order_no<>? LIMIT 1",
+                [hash('sha256',$proof),$number])->fetchColumn()) return true;
+        }
+    }
     // The recipient index supplies distinct scopes, not a scan of payment details.
     $hasHistory=xgpPaymentDedupeExists($db);
     $scopeSql="SELECT DISTINCT recipient FROM $terms WHERE recipient<>''";

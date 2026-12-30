@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__.'/xgp-card-meta.php';
 require_once __DIR__.'/class.cardkey.php';
 require_once __DIR__.'/xgp-card-email.php';
+require_once __DIR__.'/xgp-payment-dedupe.php';
 
 // A card's activation, distribution and administrative group are independent.
 // Never write an invented status back into the legacy 0/1/2 column.
@@ -389,6 +390,16 @@ final class XgpCardAdmin
         foreach ($rows as $r) {
             if ($r['grant_buyer']) xgpCardEmailRetireJobs($db,'grant',xgpGrantRef($r));
         }
+        // Do not let deleting a manual replacement make its original order eligible again.
+        if (xgpPaymentDedupeExists($db,true) && xgpPaymentDedupeExists($db)) {
+            $grants=$this->table('xgp_card_grants');
+            $spent=$this->table('xgp_pay_dedupe');
+            $insert=$this->sqlite?'INSERT OR IGNORE':'INSERT IGNORE';
+            foreach ($db->fetchAll("SELECT request_id FROM $grants WHERE card_id IN ($marks)".$lock,$ids) as $grant) {
+                $db->getPdo()->prepare("$insert INTO $spent(digest) VALUES (?)")
+                    ->execute([xgpPaymentDedupeDigest('grant',0,hash('sha256',$grant['request_id']))]);
+            }
+        }
         foreach (['xgp_card_grants','xgp_card_claims','xgp_card_sales','xgp_card_meta'] as $table) {
             $db->delete($table,"card_id IN ($marks)",$ids);
         }
@@ -402,6 +413,9 @@ final class XgpCardAdmin
     public function mutate(string $action,array $input): string
     {
         $db=$this->db;
+        if ($action==='delete' && xgpPaymentDedupeExists($db,true) && !xgpPaymentDedupeExists($db)) {
+            xgpPaymentDedupeEnsure($db);
+        }
         $labels=['edit'=>'修改','disable'=>'禁用','enable'=>'恢复','delete'=>'删除'];
         if (!isset($labels[$action])) throw new InvalidArgumentException('未知卡密操作。');
         if ($action!=='edit' && ($input['confirm']??'')!=='yes') throw new InvalidArgumentException('请确认本次操作。');

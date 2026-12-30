@@ -109,11 +109,17 @@ function xgpPayManualReceipt($db, array $order, string $recipient, string $trade
 function xgpPayAdminAction($db, string $number, string $action, string $stamp, string $actor='',
     string $tradeNo='', string $logId='', string $reason='', int $paidCents=0): void
 {
+    $opcReissue=$action==='opc_reissue';
+    if ($opcReissue) $action='reissue';
     if (!in_array($action,['cancel','archive','restore','reissue'],true) ||
         !preg_match('/\A[a-f0-9]{64}\z/',$stamp)) throw new InvalidArgumentException('请重新打开订单列表。');
     xgpPayActionsEnsure($db);
     $initial = xgpPayOrder($db,$number);
     if (!$initial) throw new InvalidArgumentException('订单不存在。');
+    if ($opcReissue) {
+        if ($initial['route']!=='opcpay' || $actor==='' || $logId!=='') throw new InvalidArgumentException('一人付补发参数有误。');
+        xgpOpcRecoveryEnsure($db);
+    }
     $orders = $db->getTable('xgp_pay_orders');
     $archive = $db->getTable('xgp_pay_archive');
     $journal = $db->getTable('xgp_pay_actions');
@@ -127,7 +133,16 @@ function xgpPayAdminAction($db, string $number, string $action, string $stamp, s
     try {
         // Same lock order as settlement. No gateway requests while holding a lock.
         xgpPayEnsureWatch($db,'receipts');
-        if (($action==='cancel' || $action==='reissue') && $initial['route']!=='alipay') {
+        if ($initial['route']==='opcpay' && ($opcReissue || $action==='archive')) {
+            $opc=$db->getTable('xgp_opc_orders');
+            $row=xgpPaySql($db,"SELECT * FROM $opc WHERE order_no=? $lock",[$number])->fetch(PDO::FETCH_ASSOC);
+            if (!$row || (int)$row['lease_until']>time())
+                throw new InvalidArgumentException('正在核验或缺少原单资料，请稍后重试。');
+            if ($action==='archive' && in_array($row['phase'],['UNKNOWN','WAITING','PAID'],true) &&
+                xgpOpcWindow($row,xgpOpcRecoveryRow($db,$number))>time() && !xgpOpcReplaced($db,$number))
+                throw new InvalidArgumentException('订单仍在核对延迟到账，请稍后再删除。');
+        }
+        if (($action==='cancel' || $action==='reissue') && !in_array($initial['route'],['alipay','opcpay'],true)) {
             if ($recipient==='') throw new InvalidArgumentException('收款信息不完整，无法操作。');
             xgpPayLockRecipient($db,$recipient,$initial['channel']);
             $key = xgpPayWatchKey($initial['route'],$recipient,$initial['channel']);
@@ -148,7 +163,7 @@ function xgpPayAdminAction($db, string $number, string $action, string $stamp, s
         $order['can_reissue'] = $snapshot && $snapshot['plan_id']>0 && $snapshot['card_id']===null &&
             $snapshot['card_hash']===null && $snapshot['paid_at']===null && $snapshot['trade_no']===null &&
             !isset($state['reissued_at']);
-        if (!isset(xgpPayActionChoices($order,isset($state['archived_at']))[$action])) {
+        if ($opcReissue ? isset($state['archived_at']) : !isset(xgpPayActionChoices($order,isset($state['archived_at']))[$action])) {
             throw new InvalidArgumentException('当前订单状态不支持此操作。');
         }
         $now = time();
@@ -160,7 +175,9 @@ function xgpPayAdminAction($db, string $number, string $action, string $stamp, s
         } elseif ($action==='reissue') {
             $memo = trim($reason);
             $amount = $paidCents;
-            [$logHash,$tradeHash] = xgpPayManualReceipt($db,$order,$recipient,trim($tradeNo),trim($logId),$memo,$amount);
+            [$logHash,$tradeHash] = $opcReissue
+                ? xgpOpcManualReceipt($db,$order,trim($tradeNo),$memo,$amount)
+                : xgpPayManualReceipt($db,$order,$recipient,trim($tradeNo),trim($logId),$memo,$amount);
         }
         $revision = $order['action_revision']+1;
         $hiddenAt = $action==='archive' ? $now : null;

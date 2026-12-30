@@ -210,6 +210,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     logOperation('订单管理',$purge['scope'].' · '.$message);
                 }
             }
+        } elseif (in_array($action,['opc_recheck','opc_reissue'],true)) {
+            $target = $binUrl;
+            if ($tab!=='orders' || $archived || xgpPayNotifyUrl()==='' || $value($_POST,'verified')!=='1') {
+                throw new InvalidArgumentException('请在本站 HTTPS 订单列表核对并确认。');
+            }
+            $number = $value($_POST,'number');
+            $stamp = $value($_POST,'stamp');
+            $current = xgpPayOrder($db,$number);
+            if (!$current || $current['route']!=='opcpay' || $current['sandbox'] || $current['live_test'] || $current['paid_at']) {
+                throw new InvalidArgumentException('仅可处理尚未发卡的一人付正式订单。');
+            }
+            $archive = xgpPaySql($db,'SELECT revision,archived_at FROM '.$db->getTable('xgp_pay_archive').' WHERE order_no=?',[$number])
+                ->fetch(PDO::FETCH_ASSOC);
+            $current['action_revision'] = (int)($archive['revision'] ?? 0);
+            if (isset($archive['archived_at']) || !hash_equals(xgpPayActionStamp($current),$stamp)) {
+                throw new InvalidArgumentException('订单已变化，请刷新后重新核对。');
+            }
+            $info = xgpOpcRecoveryInfo($db,$current);
+            $check = $action==='opc_recheck';
+            if ($info['protected'] || empty($info[$check?'can_check':'can_reissue'])) {
+                throw new InvalidArgumentException('当前订单不支持此操作，请查看核验记录。');
+            }
+            if ($check) {
+                $result = xgpOpcRecheck($db,$number);
+                $message = match (true) {
+                    !empty($result['card_key']) => '核验完成，原订单已发卡。请勿重复补发。',
+                    ($result['opc_status'] ?? '')==='REFUNDED' => '平台已确认退款，未发卡。',
+                    ($result['opc_status'] ?? '')==='PAID' => '平台已确认付款，正在等待权益生效。请勿重复补发。',
+                    default => '本次核验尚未确认发卡，请查看该笔订单的核验记录。'
+                };
+            } else {
+                $cents = xgpPayParseCents($value($_POST,'paid_amount'));
+                if ($cents!==$current['cents']) throw new InvalidArgumentException('实收金额与原订单不符，未补发。');
+                $trade = $value($_POST,'trade_no');
+                $reason = $value($_POST,'reason');
+                if (!preg_match('/\A[A-Za-z0-9_-]{12,64}\z/',$trade) || strcasecmp($number,$trade)===0) {
+                    throw new InvalidArgumentException('请填写一人付真实交易号，不能填写本站订单号。');
+                }
+                if (!preg_match('/\A[^\p{Cc}<>]{1,160}\z/u',$reason)) throw new InvalidArgumentException('请填写 1 至 160 字的补发原因。');
+                xgpOpcReissue($db,$number,$stamp,$operator[1],$trade,$reason,$cents);
+                $message = '已按原订单补发，买家可在「我的订单」取卡。该单已开启防重复发卡保护。';
+            }
+            logOperation('订单管理',$number.' · 一人付'.($check?'重新核验':'原单补发'));
         } elseif (in_array($action,['cancel','archive','restore','reissue'],true)) {
             $target = $ordersUrl . '&page=' . $page;
             if ($tab!=='orders' || xgpPayNotifyUrl()==='' || $value($_POST,'verified')!=='1') {
@@ -254,6 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'paid' => match (true) {
                     !empty($order['live_test']) => '实付测试已确认，未发卡，不计入套餐营收。',
                     !empty($order['sandbox']) => '沙箱订单已支付，不发卡。',
+                    ($order['route'] ?? '') === 'opcpay' => '一人付订单已确认付款，请查看原单发卡记录。',
                     empty($order['auto_issued']) => '已确认到账并核对发卡结果。',
                     ($order['route'] ?? '') === 'balance' => '余额净增匹配唯一待支付订单，已自动发卡。未查询账单。',
                     ($order['route'] ?? '') === 'alipay' => '当面付已确认支付，已自动发卡。',
@@ -263,6 +307,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'expired' => '该订单已超时，未发卡。',
                 default => '暂未确认到账，未发放卡密。'
             };
+            if ($order['route']==='opcpay' && $order['status']!=='paid') {
+                $message = '一人付订单暂未发卡，请查看核验记录。';
+            }
             logOperation($action === 'approve' ? '人工核款' : '支付查单', $number . ' · ' . $order['status']);
         } else {
             throw new InvalidArgumentException('操作无效，请刷新页面后重试。');
@@ -272,6 +319,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (Throwable $e) {
         $error = match ($action) {
             'purge_preview','purge_confirm','purge_cancel'=>'未完成永久清理，请核对订单、收款凭证、卡密和邮箱关联后重新预览。',
+            'opc_recheck','opc_reissue'=>'暂时无法确认处理结果，请刷新核对一人付订单和发卡记录，切勿重复补发。',
             'cancel','restore','archive','reissue'=>'订单操作未完成。请刷新核对支付、发卡及流水记录后再处理。',
             'refresh' => '暂时无法核对支付结果，请稍后再查。',
             'approve' => '核款未完成，请刷新并检查订单状态和对应流水。',
@@ -513,6 +561,11 @@ if ($tab === 'settings') {
 .xpay .xp-table td:last-child{white-space:nowrap}
 .xpay .xp-table code{font-size:13px;user-select:all}
 .xpay .xp-table .xp-evidence{max-width:245px;margin-top:5px}
+.xpay .xp-opc-history{max-width:320px;font-size:13px;margin-top:5px;white-space:normal}
+.xpay .xp-opc-history summary{color:#1d58b5;cursor:pointer}
+.xpay .xp-opc-history ol{list-style:none;margin:5px 0 0;padding:0;text-align:left;max-height:260px;overflow:auto}
+.xpay .xp-opc-history li{border-left:2px solid #c4dbff;padding:0 8px;margin:9px 0}
+.xpay .xp-opc-history small{font-size:12px}
 .xpay .xp-table .xp-review-form{margin-top:8px;white-space:normal}
 .xpay .xp-review-form summary{display:inline-block;cursor:pointer;border-radius:7px;padding:6px 12px;font-size:13px;font-weight:600;color:#1d58b5;background:#e8f1ff}
 .xpay .xp-review-form summary::after{content:' ›'}
@@ -527,7 +580,7 @@ if ($tab === 'settings') {
 .xpay .xp-operate{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:7px}
 .xpay .xp-op{font:inherit;font-size:12px;line-height:1.5;border:none;padding:5px 9px;cursor:pointer;border-radius:7px;background:#edf4fe;color:#1e5bbb}
 .xpay .xp-op[data-op="archive"],.xpay .xp-op[data-op="cancel"]{color:#a83934;background:#fff1ef}
-.xpay .xp-op[data-op="reissue"]{background:#ecf8f3;color:#067353}
+.xpay .xp-op[data-op="reissue"],.xpay .xp-op[data-op="opc_reissue"]{background:#ecf8f3;color:#067353}
 .xpay .xp-op:hover{filter:brightness(.95)}
 .xpay .xp-purge-one{font:inherit;font-size:12px;line-height:1.5;border:none;padding:5px 9px;cursor:pointer;border-radius:7px;color:#a83934;background:#fff1ef}
 .xpay .xp-purge-one:hover{background:#ffe4e0}
@@ -579,7 +632,7 @@ if ($tab === 'settings') {
 .xpay .xp-table tr{display:block;padding:12px 16px;border-top:1px solid var(--gray-200)}
 .xpay .xp-table td{display:block;text-align:right;position:relative;padding:5px 0 5px 76px;border:none}
 .xpay .xp-table td::before{content:attr(data-label);color:var(--gray-600);position:absolute;left:0;top:6px;font-size:13px}
-.xpay .xp-table .xp-evidence{max-width:none}
+.xpay .xp-table .xp-evidence,.xpay .xp-opc-history{max-width:none}
 .xpay .xp-review-form form{max-width:none}
 .xpay .xp-filter input{flex-basis:100%}
 .xpay .xp-stats{gap:10px;margin-bottom:14px}
@@ -1373,17 +1426,17 @@ if ($tab === 'settings') {
         <div class="xp-row xp-between"><h3><?= $archived?'订单回收站':'支付订单' ?> <span class="xp-note">共 <?= (int)$list['total'] ?> 笔</span></h3>
             <a href="payments.php?tab=orders<?= $archived?'':'&amp;archived=1' ?>"><?= $archived?'← 返回订单列表':'回收站 →' ?></a></div>
         <?php $queued=xgpPayWorkerHasWork($db); $watching=xgpPayWorkerHealthy($db,$queued); ?>
-        <p class="xp-note xp-top">转账查款 · <?php if (!$queued): ?>
-            暂无待支付转账订单，已停止请求支付宝。<?= $watching?'看护在线。':'' ?>
+        <p class="xp-note xp-top">自动查款 · <?php if (!$queued): ?>
+            暂无需要自动核对的转账或一人付订单。<?= $watching?'看护在线。':'' ?>
         <?php elseif ($watching): ?>
-            看护在线，关页后继续核对。截止前未能完成最后一轮核对的订单会转入待核对。
+            看护在线，关页后继续核对。可在一人付订单的「核验记录」中查看进度。
         <?php else: ?>
-            <strong>有待支付订单，但未检测到看护心跳。</strong>请检查 CLI 看护或在有效期内点击「同步核对」。
+            <strong>有待核对订单，但未检测到看护心跳。</strong>请检查 CLI 看护或在订单列表中手动核对。
         <?php endif; ?></p>
         <form class="xp-row xp-filter xp-top" method="get" action="payments.php">
             <input type="hidden" name="tab" value="orders">
             <?php if ($archived): ?><input type="hidden" name="archived" value="1"><?php endif; ?>
-            <input type="search" class="form-control" name="q" value="<?= $h($search) ?>" maxlength="80" aria-label="订单号、数字 ID 或交易号" placeholder="订单号、数字 ID 或支付宝交易号">
+            <input type="search" class="form-control" name="q" value="<?= $h($search) ?>" maxlength="80" aria-label="订单号、数字 ID 或交易号" placeholder="订单号、数字 ID 或交易号">
             <select class="form-control" name="status" aria-label="支付状态">
                 <?php foreach ($statuses as $key=>$title): ?>
                     <option value="<?= $key ?>" <?= $status === $key ? 'selected' : '' ?>><?= $title ?></option>
@@ -1463,6 +1516,21 @@ if ($tab === 'settings') {
                 $canApprove = !$archived && $review && $transfer && !empty($row['live_test']) && !empty($row['review_ref']);
                 $operations = xgpPayActionChoices($row,$archived);
                 $due = xgpPayMoney((int)$row['cents']);
+                $opc = null;
+                if ($method==='opcpay') {
+                    try {
+                        $opc = xgpOpcRecoveryInfo($db,$row);
+                    } catch (Throwable $e) {
+                        // A missing historical record must not hide unrelated orders.
+                    }
+                    if ($opc && !$archived && !$row['live_test'] && !$row['sandbox'] && !$row['paid_at'] && !$opc['protected']) {
+                        if ($opc['until_at']>time()) unset($operations['archive']);
+                        $extra = [];
+                        if ($opc['can_check']) $extra['opc_recheck']='重新核验';
+                        if ($opc['can_reissue']) $extra['opc_reissue']='原单补发';
+                        $operations = $extra + $operations;
+                    }
+                }
             ?>
                 <tr>
                     <td data-label="订单号">
@@ -1499,7 +1567,37 @@ if ($tab === 'settings') {
                         <span class="xp-tag xp-<?= $h($displayStatus) ?>"><?= $h($statuses[$displayStatus]) ?></span>
                         <?php if (!empty($row['sandbox'])): ?><span class="xp-tag xp-blue">沙箱</span><?php endif; ?>
                         <?php if (!empty($row['live_test'])): ?><span class="xp-tag xp-blue">实付测试 · 不发卡</span><?php endif; ?>
-                        <?php if (($transfer || $method==='opcpay') && !empty($row['evidence'])): ?>
+                        <?php if ($opc): ?>
+                            <small class="xp-evidence"><?= $h($opc['status']) ?></small>
+                            <?php if (!$opc['protected'] && !$row['paid_at'] && $opc['next_at']>time() && $opc['next_at']<=$opc['until_at']): ?>
+                                <small>下次核验 <?= date('m-d H:i:s',(int)$opc['next_at']) ?></small>
+                            <?php endif; ?>
+                            <details class="xp-opc-history">
+                                <summary>核验记录<?= $opc['history']?'（'.count($opc['history']).'）':'' ?></summary>
+                                <?php if (!empty($row['evidence']) && $row['evidence']!==$opc['status']): ?>
+                                    <small><?= $h($row['evidence']) ?></small>
+                                <?php endif; ?>
+                                <?php if (!$opc['protected'] && !$row['paid_at'] && $opc['until_at']>0): ?>
+                                    <small>自动核验截止 <?= date('Y-m-d H:i:s',(int)$opc['until_at']) ?></small>
+                                <?php endif; ?>
+                                <?php if ($opc['history']): ?>
+                                <ol>
+                                    <?php foreach ($opc['history'] as $event): ?>
+                                    <li>
+                                        <small><?= date('Y-m-d H:i:s',(int)$event['at']) ?> · <?= $h($event['source']) ?></small>
+                                        <strong><?= $h($event['stage']) ?></strong>
+                                        <?php if (($event['count']??1)>1): ?><small>连续 <?= (int)$event['count'] ?> 次，首次 <?= date('m-d H:i:s',(int)$event['first_at']) ?></small><?php endif; ?>
+                                        <div><?= $h($event['detail']) ?></div>
+                                        <?php if ($event['retry_at']>0): ?><small>计划重试 <?= date('m-d H:i:s',(int)$event['retry_at']) ?></small><?php endif; ?>
+                                    </li>
+                                    <?php endforeach; ?>
+                                </ol>
+                                <?php else: ?><small>暂无核验记录。</small><?php endif; ?>
+                            </details>
+                        <?php elseif ($method==='opcpay'): ?>
+                            <small class="xp-evidence">暂时无法读取核验记录，请刷新后重试。</small>
+                            <?php if (!empty($row['evidence'])): ?><small class="xp-evidence"><?= $h($row['evidence']) ?></small><?php endif; ?>
+                        <?php elseif ($transfer && !empty($row['evidence'])): ?>
                             <small class="xp-evidence"><?= $h($row['evidence']) ?></small>
                         <?php endif; ?>
                         <?php if ($review && empty($row['review_ref'])): ?>
@@ -1507,10 +1605,17 @@ if ($tab === 'settings') {
                         <?php endif; ?>
                     </td>
                     <td data-label="操作 / 发卡">
-                        <?php if ($archived): ?>
+                        <?php if (!empty($opc['protected'])): ?>
+                            <span class="xp-tag xp-blue">已手动补发 · 防重保护</span>
+                            <?php if ($row['card_key']!==''): ?><small>尾号 <?= $h(substr($row['card_key'], -4)) ?></small><?php endif; ?>
+                        <?php elseif ($archived): ?>
                             <small>已移入回收站</small>
+                        <?php elseif (isset($operations['opc_recheck']) || isset($operations['opc_reissue'])): ?>
+                            <small><?= isset($operations['opc_recheck'])?'核验通过将按原单发卡':'请先核实实际到账' ?></small>
                         <?php elseif ($method==='opcpay' && $row['status']==='cancelled' && (int)$row['expires_at']+180>time()): ?>
                             <small>核对延迟到账中</small>
+                        <?php elseif (!empty($opc['next_at'])): ?>
+                            <small>核验中，请稍后刷新</small>
                         <?php elseif (in_array($row['status'],['expired','cancelled'],true)): ?>
                             <small>已停止查询</small>
                         <?php elseif ($row['status'] !== 'paid'): ?>
@@ -1577,7 +1682,7 @@ if ($tab === 'settings') {
             <p><strong id="xp-order-info"></strong><br><code id="xp-order-ref"></code></p>
             <p class="xp-strip xp-warning" id="xp-operation-tip"></p>
             <fieldset id="xp-receipt" disabled hidden>
-                <label class="xp-field">支付宝交易号
+                <label class="xp-field"><span id="xp-trade-label">支付宝交易号</span>
                     <input class="form-control" name="trade_no" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" placeholder="支付宝账单中的交易号，非本站订单号" required>
                 </label>
                 <label class="xp-field" id="xp-book-entry">支付宝账务流水号
@@ -1615,7 +1720,9 @@ if ($tab === 'settings') {
                 archive:['仅移入回收站，可恢复。保留买家查询、已发解锁码、营收和流水记录。','我确认移除这笔订单。'],
                 restore:['恢复到订单列表，不更改付款或发卡状态。','我确认恢复这笔订单。'],
                 cancel:['停止本站等待，不会退款，也不会撤销支付宝侧已生成的付款码。迟到的有效当面付回调仍会处理。','我已确认尚未收到这笔款项。'],
-                reissue:['仅用于实际收款但未发卡的订单。请核对收款账户、交易时间、金额及订单归属，系统按下单时的套餐发卡一次。','我已在支付宝核实到账，确认该交易属于本单且未用于其他订单。']
+                reissue:['仅用于实际收款但未发卡的订单。请核对收款账户、交易时间、金额及订单归属，系统按下单时的套餐发卡一次。','我已在支付宝核实到账，确认该交易属于本单且未用于其他订单。'],
+                opc_recheck:['仅查询一人付原订单。付款和权益核验通过后，系统将按原套餐发卡。','我已核对订单，确认核验通过后自动发卡。'],
+                opc_reissue:['请在一人付后台核实到账和订单归属。补发会按原套餐发卡，计入营收，符合条件的订单将计佣。请勿在原因中填写敏感信息。','我已核实款项到账且未退款，交易仅属于此单，买家未收到其他补发卡密。']
             };
             for (const button of document.querySelectorAll('.xp-op')) button.addEventListener('click',()=>{
                 const op=button.dataset.op, row=button.parentElement.dataset;
@@ -1628,10 +1735,18 @@ if ($tab === 'settings') {
                 $('order-ref').textContent=row.number;
                 $('operation-tip').textContent=copy[op][0];
                 $('verify-copy').textContent=copy[op][1];
-                $('receipt').hidden=$('receipt').disabled=op!=='reissue';
-                $('book-entry').hidden=fields.namedItem('log_id').disabled=row.transfer!=='1';
+                const opc=op==='opc_reissue', issue=opc || op==='reissue';
+                $('receipt').hidden=$('receipt').disabled=!issue;
+                $('book-entry').hidden=fields.namedItem('log_id').disabled=opc || row.transfer!=='1';
+                const trade=fields.namedItem('trade_no');
+                $('trade-label').textContent=opc?'一人付交易号':'支付宝交易号';
+                trade.inputMode=opc?'text':'numeric';
+                trade.pattern=opc?'[A-Za-z0-9_\\-]{12,64}':'[0-9]{12,64}';
+                trade.placeholder=opc?'真实交易号，12–64 位，不能填本站订单号':'支付宝账单中的交易号，非本站订单号';
+                fields.namedItem('paid_amount').placeholder=opc?'按一人付实收金额填写，须与原单一致':'对照支付宝账单填写';
+                fields.namedItem('reason').placeholder=opc?'填写核验依据，限 160 字，不含敏感信息':'例如：已核实入账，未收到回调';
                 $('submit').disabled=false;
-                $('submit').textContent=op==='reissue'?'确认到账并补发':'确认'+button.textContent;
+                $('submit').textContent=issue?'确认到账并补发':'确认'+button.textContent;
                 dialog.showModal();
             });
             $('dismiss').addEventListener('click',()=>dialog.close());

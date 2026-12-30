@@ -7,9 +7,31 @@ final class XgpAppWriter {
     private const INTRO_TITLE = '应用简介';
     private $pdo, $table, $options;
     private $rows=[], $byBundle=[], $byName=[];
-    public function __construct(PDO $pdo,string $table,array $opts){
+    private $creationOnly;
+    public function __construct(PDO $pdo,string $table,array $opts,bool $creationOnly=false){
         $this->pdo=$pdo; $this->table=$table; $this->options=$opts;
+        $this->creationOnly=$creationOnly;
         $lock=$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql'?' FOR UPDATE':'';
+        if($creationOnly){
+            // Preserve the same lock order, but keep only the two existence sets.
+            $buffered=null;
+            if($lock!==''){
+                $buffered=defined('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY')?constant('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY'):PDO::MYSQL_ATTR_USE_BUFFERED_QUERY;
+            }
+            $restore=$buffered!==null && $pdo->getAttribute($buffered);
+            try {
+                if($restore)$pdo->setAttribute($buffered,false);
+                $q=$pdo->query('SELECT name,keywords FROM '.$table.' ORDER BY id'.$lock);
+                try {
+                    while($r=$q->fetch(PDO::FETCH_ASSOC))$this->indexRow($r);
+                } finally {
+                    $q->closeCursor();
+                }
+            } finally {
+                if($restore)$pdo->setAttribute($buffered,true);
+            }
+            return;
+        }
         $q=$pdo->query('SELECT id,name,nickname,keywords,bt1a,image,bt2a,bt2b,updatetime FROM '.$table.' ORDER BY id'.$lock);
         while ($r=$q->fetch(PDO::FETCH_ASSOC)) $this->indexRow($r);
         $q->closeCursor();
@@ -19,6 +41,11 @@ final class XgpAppWriter {
         return !$m['invalid'] && count($m['ids'])===1 ? array_keys($m['ids']) : [];
     }
     private function indexRow(array $r):void {
+        if($this->creationOnly){
+            $this->byName[$r['name']]=true;
+            foreach($this->identityMarkers((string)($r['keywords']??''))['ids'] as $k=>$v)$this->byBundle[$k]=true;
+            return;
+        }
         $id=(int)$r['id'];
         if(isset($this->rows[$id])) {
             $old=$this->rows[$id]; unset($this->byName[$old['name']][$id]);
@@ -46,6 +73,7 @@ final class XgpAppWriter {
         return $id;
     }
     public function apply(array $app,?int $mapped,array &$owners,int $itemId,string $initialLock='0'):array {
+        if($this->creationOnly)throw new LogicException('The creation-only writer cannot update existing applications');
         if(!in_array($initialLock,['0','1'],true))throw new InvalidArgumentException('Invalid initial lock');
         $bundle=strtolower($app['bundle_id']); $f=$app['fields'];
         $fail=static function($s){return ['result'=>'conflicts','issue'=>$s];};

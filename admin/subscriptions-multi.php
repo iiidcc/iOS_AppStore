@@ -32,6 +32,19 @@ function xgps_multi_post($engine,string $action,array $view):void {
     if($action!=='multi_decide')throw new XgpsFormException('未知的聚合操作。');
     $ids=xgps_selected_ids(100);
     $op=xgps_scalar($_POST,'op');
+    if($op==='probe_review'){
+        $limit=XgpSubscriptionEngine::probeReviewLimit($engine->multiSettings());
+        if(count($ids)>$limit)throw new XgpsFormException("每次最多复查 {$limit} 项，请分批选择。");
+        $r=$engine->runMulti($ids,true,true,(array)($_POST['sig']??[]));
+        $msg="已复查 {$r['checked']} 项。";
+        if($r['invalid'])$msg.="其中 {$r['invalid']} 项在本地发现地址编码残缺，未发起下载请求。";
+        if($r['skipped'])$msg.="已跳过 {$r['skipped']} 项，请核对检测开关、检测间隔和任务状态。";
+        xgps_finish($view,$r['skipped']?'note':'ok',$msg.'本次仅更新检测结果。');
+    }
+    if($op==='manage'){
+        $op=xgps_scalar($_POST,'manage');
+        if(!in_array($op,['select','show','hide','exclude','review_delete'],true))throw new XgpsFormException('请先选择批量操作。');
+    }
     if($op==='recheck'||$op==='select'||$op==='review_delete'){
         $selected=$engine->reviewMulti($ids,(array)($_POST['sig']??[]));
         if($op==='review_delete'){
@@ -87,7 +100,32 @@ function xgps_multi_nav(array $view,array $cfg):void { ?>
 .xm-link{border:1px solid #d6e2f1;border-radius:7px;padding:6px 10px;color:#2257a7;background:#fff;cursor:pointer;font-weight:500;font-size:13px}
 .xm-log{display:grid;grid-template-columns:165px 1fr;gap:12px;padding:12px 0;border-bottom:1px solid #e8edf3;font-size:13px}
 .xm-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px}
-.xm-toolbar select[name=op]{width:auto}.xm-row label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.xm-row label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.xm-current{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:12px 0}
+.xm-current>*{border:1px solid #e0e7f0;padding:10px 12px;border-radius:10px;color:#50637a;font-size:13px;text-decoration:none}
+.xm-current b{display:block;margin-top:5px;font-size:19px;color:#142e50;font-variant-numeric:tabular-nums}
+.xm-current .on b{color:#087856}.xm-current .warn b{color:#a65504}.xm-current .bad b{color:#bc2420}
+.xm-current a:hover,.xm-current a[aria-current]{border-color:#5697f9;background:#eef6ff}
+.xs-wrap .xm-query{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 6px}
+.xs-wrap .xm-query>select{flex:1 1 155px;min-width:0;max-width:260px}
+.xs-wrap .xm-query>input[type=search]{flex:2 1 210px;min-width:0}
+.xs-wrap .xm-toolbar select[name=manage]{width:auto;max-width:100%;min-width:0;min-height:34px;font-size:13px}
+.xm-toolbar label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.xm-toolbar [hidden]{display:none}.xm-toolbar button:disabled{opacity:.55;cursor:default}
+.xm-toolbar .xm-manage{display:flex;align-items:center;gap:6px;margin-left:auto;max-width:100%}
+.xm-manage button{flex:none}.xm-group:has(input[type=checkbox]:checked)>summary{background:#edf6ff}
+.xm-group .xm-row:has(input[type=checkbox]:checked){background:#edf6ff;box-shadow:inset 3px 0 #418fff}
+.xm-group summary .xm-cause{color:#99540a;margin-top:3px;overflow-wrap:anywhere}
+.xm-times{display:flex;flex-wrap:wrap;gap:4px 12px}
+#xm-current{scroll-margin-top:78px}
+@media(max-width:900px){
+.xm-current{grid-template-columns:repeat(3,minmax(0,1fr))}.xm-current>*{padding:8px}
+.xs-wrap .xm-query>select{max-width:none}.xm-toolbar .xm-manage{margin-left:0}
+}
+@media(max-width:600px){
+.xs-wrap .xm-query>select{flex-basis:40%}.xs-wrap .xm-query>input[type=search]{flex-basis:100%}
+.xm-query .xs-size{margin-left:auto}.xm-current>*{font-size:12px}.xm-current b{font-size:17px}
+}
 #xm-recovery .xm-settings{grid-template-columns:minmax(190px,25%) 1fr;align-items:center}
 @media(max-width:640px){
  #xm-recovery .xm-settings{grid-template-columns:1fr;margin-top:4px;gap:12px}
@@ -118,7 +156,7 @@ function xgps_multi_status(array $s,array $cfg,array $stats):void {
 <div class="xm-badges xs-muted">目录 <?=(int)$stats['total']?> 项　已订阅 <?=(int)$stats['selected']?>　待选择 <?=(int)$stats['pending']?>　上游缺失 <?=(int)$stats['absent']?></div>
 <div class="xm-band <?=$on?'good':''?>"><div class="xm-badges"><b>优先级 <?=$s['priority']?></b><span>下载地址检测</span>
 <span class="xm-pill <?=$on?'on':''?>"><?=$on?'已开启':(!$s['probe']?'此源关闭':(!$s['enabled']?'已暂停':(!$cfg['enabled']?'多源未开启':'总开关关闭')))?></span></div>
-<span><?=$on?(!empty($s['probe_cdn'])?'按下载规则检测 · 仅已订阅应用':'检测原链接 · 仅已订阅应用'):'不会检测此源的下载链接'?></span></div>
+<span><?=$on?(!empty($s['probe_cdn'])?'按下载规则检测 · 仅已订阅应用':'检测原链接 · 仅已订阅应用'):'不会检测此源的下载链接'?> <a class="xs-link" href="?tab=issues&amp;src=<?=(int)$s['id']?>#xm-current">查看本源异常 →</a></span></div>
 <?php }
 function xgps_multi_switch($name,$title,$yes):void { ?>
 <label class="xm-check"><input type="checkbox" name="<?=xgps_h($name)?>" value="1" <?=$yes?'checked':''?> role="switch"><?=xgps_h($title)?></label>
@@ -139,13 +177,14 @@ function xgps_multi_tab(array $view,array $cfg,array $plan,array $history):void 
 <div class="xm-log"><time class="xs-muted"><?=date('Y-m-d H:i:s',(int)$entry['stamp'])?></time><span><?=xgps_h($entry['detail'])?></span></div>
 <?php endforeach; xgps_multi_pages($view,count($history)>$view['per_page']); ?></section>
 <?php return; }
+    if($view['tab']==='multi'){
     $t=$plan['totals']; ?>
 <div class="xm-metrics">
 <?php foreach([['聚合应用',$t['groups'],''],['多个来源',$t['duplicates'],'blue'],['异常应用',$t['alerts'],'warn'],['待检测链接',$t['pending'],'']] as $v): ?>
 <div class="xm-stat"><small><?=$v[0]?></small><b class="<?=$v[2]?>"><?=$v[1]?></b></div>
 <?php endforeach; ?></div>
-<?php if(!$cfg['enabled']): ?><div class="xm-band">当前是本地目录预览，尚未启用多源聚合，不会检测下载地址。<a class="xs-link" href="?tab=multi&amp;per_page=<?=$view['per_page']?>">同步设置 →</a></div><?php endif;
-    if($view['tab']==='multi'){xgps_multi_settings($cfg,$plan,$view['per_page']);return;}
+<?php xgps_multi_settings($cfg,$plan,$view['per_page']);return;}
+    if(!$cfg['enabled']): ?><div class="xm-band">当前是本地目录预览，尚未启用多源聚合，不会检测下载地址。<a class="xs-link" href="?tab=multi&amp;per_page=<?=$view['per_page']?>">同步设置 →</a></div><?php endif;
     xgps_multi_groups($view,$cfg,$plan);
 }
 function xgps_multi_pages(array $view,bool $next):void { ?>
@@ -178,7 +217,7 @@ function xgps_multi_settings(array $cfg,array $plan,int $size):void {
 <div class="xm-badges"><?php foreach($plan['sources'] as $s): ?><a class="xm-link" href="?edit=1&amp;src=<?=(int)$s['id']?>&amp;per_page=<?=$size?>#source-settings"><?=xgps_h($s['name'])?> · <?=$s['probe']?'允许':'关闭'?></a><?php endforeach;?></div>
 <div class="xm-settings">
 <?php foreach(['hours'=>'正常间隔（小时）','minutes'=>'异常间隔（分钟）','failures'=>'连续 404 / 410 次数','batch'=>'每批最多（项）','parallel'=>'最大并发数','timeout'=>'单项超时（秒）'] as $k=>$label)xgps_multi_input($k,$label,$cfg); ?>
-</div><p class="xs-muted" style="margin-top:12px">只在现有同步任务运行时检查到期项目，或者由管理员手动触发。403、429、超时和网页响应仅提示核实，不按文件已删除处理。</p></section>
+</div><p class="xs-muted" style="margin-top:12px">自动检测会降低重复异常的复查频率，地址编码残缺时等待上游更新。访问受限、超时和接口错误仅提示核实。可在「异常应用」按来源和原因筛选，单独或批量复查。</p></section>
 <section class="xs-panel" id="xm-digest" style="scroll-margin-top:76px">
 <div class="xs-head"><h3>同步记录与通知</h3><?php xgps_multi_switch('notify_enabled','发送异常简报',$cfg['notify_enabled']); ?></div>
 <div class="xm-settings">
@@ -213,43 +252,134 @@ function xgps_multi_input($k,$label,$cfg):void {
 <label class="xs-field"><?=xgps_h($label)?><input type="number" required min="<?=$limit[1]?>" max="<?=$limit[2]?>" name="<?=$k?>" value="<?=$cfg[$k]?>"></label>
 <?php }
 
+function xgps_probe_filters(string $tab):array {
+    $options=['uncertain'=>'全部待核实']+XgpSubscriptionEngine::probeKinds()+['absent'=>'上游缺失','conflict'=>'关联冲突'];
+    if($tab==='issues')unset($options['ok'],$options['off']);
+    else $options=['current'=>'当前可检测链接']+$options;
+    return $options;
+}
+// All predicates must match the same source item, even inside a merged app.
+function xgps_probe_matches(array $view,array $g,array $r):bool {
+    if($view['src'] && (int)$r['source_id']!==$view['src'])return false;
+    if($view['tab']==='issues' && !$g['issue'])return false;
+    $cause=$view['cause'];
+    if($cause==='absent'){if($r['present'])return false;}
+    elseif($cause==='conflict'){if(!$g['conflict'])return false;}
+    elseif($cause==='off'){if($r['probe'])return false;}
+    elseif($cause!==''){
+        if(!$r['probe'] || !$r['present'])return false;
+        if($cause!=='current' && ($cause==='uncertain'?$r['health']!=='uncertain':$r['probe_kind']!==$cause))return false;
+    }elseif($view['tab']==='issues' && $view['src'] && !$r['reason'] && !$g['conflict'] && !$g['hidden']
+        && $g['status']!=='hidden' && $r['health']==='ok')return false;
+    if($view['q']==='')return true;
+    $search=[$g['name'],(string)$g['aid'],$g['conflict'],$r['id'],$r['name'],$r['source'],$r['exact'],$r['reason'],$r['probe_label']];
+    return stripos(implode(' ',$search),$view['q'])!==false;
+}
+// Read the catalog once. Keep only group keys, never historic probe rows or task totals.
+function xgps_probe_summary(array $view,array $groups):array {
+    $rows=$causes=[];
+    $stats=['ok'=>0,'uncertain'=>0,'retry'=>0,'missing'=>0,'pending'=>0];
+    $apps=$affected=0;
+    foreach($groups as $key=>$g){
+        $included=$alert=$match=false;
+        foreach($g['items'] as $r){
+            if($view['src'] && (int)$r['source_id']!==$view['src'])continue;
+            if($r['probe'] && $r['present']){
+                $included=true;
+                ++$stats[$r['health']];
+                if(in_array($r['health'],['uncertain','retry','missing'],true))$alert=true;
+                $k=$r['probe_kind'];
+                $causes[$k]=($causes[$k]??0)+1;
+            }
+            if(!$match && xgps_probe_matches($view,$g,$r))$match=true;
+        }
+        if($match)$rows[]=$key;
+        if($included)++$apps;
+        if($alert)++$affected;
+    }
+    $causes['uncertain']=$stats['uncertain'];
+    $causes['current']=array_sum($stats);
+    return compact('rows','stats','apps','affected','causes');
+}
 function xgps_multi_groups(array $view,array $cfg,array $plan):void {
     $issue=$view['tab']==='issues';
-    $rows=[];$byName=[];$byBundle=[];
-    foreach($plan['groups'] as $sample)if($sample['aid']){
-        foreach($sample['items'] as $member){
-            $byName[$member['namekey']][$sample['aid']]=$sample['name'];
-            if($member['exact'])$byBundle[$member['exact']][$sample['aid']]=$sample['name'];
-        }
-    }
-    foreach($plan['groups'] as $g){
-        if($issue && !$g['issue'])continue;
-        if($view['q']!=='' && stripos(implode(' ',array_merge([$g['name'],(string)$g['aid'],$g['issue']],array_column($g['items'],'name'),array_column($g['items'],'source'),array_column($g['items'],'exact'))),$view['q'])===false)continue;
-        $rows[]=$g;
-    }
+    $summary=xgps_probe_summary($view,$plan['groups']);
+    $rows=$summary['rows'];
     $view['page']=min($view['page'],max(1,(int)ceil(count($rows)/$view['per_page'])));
     $offset=($view['page']-1)*$view['per_page'];
-    $part=array_slice($rows,$offset,$view['per_page']);
+    $part=$byName=$byBundle=[];
+    foreach(array_slice($rows,$offset,$view['per_page']) as $key){
+        $g=$plan['groups'][$key];
+        foreach($g['items'] as $id=>$member){
+            if(!xgps_probe_matches($view,$g,$member))continue;
+            $part[$key][$id]=$member;
+            if(!$g['aid']){
+                $byName[$member['namekey']]=[];
+                if($member['exact'])$byBundle[$member['exact']]=[];
+            }
+        }
+    }
+    // Only collect association suggestions for unbound items on this page.
+    if($byName || $byBundle)foreach($plan['groups'] as $sample)if($sample['aid']){
+        foreach($sample['items'] as $member){
+            if(isset($byName[$member['namekey']]))$byName[$member['namekey']][$sample['aid']]=$sample['name'];
+            if(isset($byBundle[$member['exact']]))$byBundle[$member['exact']][$sample['aid']]=$sample['name'];
+        }
+    }
     $map=['ok'=>['正常','on'],'off'=>['不检测',''],'missing'=>['链接失效','bad'],'retry'=>['待复查','warn'],'uncertain'=>['待核实','warn'],'pending'=>['待检测','blue']];
+    $reviewLimit=XgpSubscriptionEngine::probeReviewLimit($cfg);
+    $sourceName=$view['src']?($plan['sources'][$view['src']]['name']??'来源已移除'):'全部订阅源';
+    $now=time();
 ?>
-<section class="xs-panel">
-<div class="xs-head"><div><h3><?=$issue?'异常应用':'应用与来源'?> <span class="xm-pill"><?=count($rows)?> 项</span></h3><p class="xs-muted">展开应用可查看各来源、检测状态及切换原因。</p></div>
+<section class="xs-panel" id="xm-current">
+<div class="xs-head"><div><h3 class="xm-wrapword"><?=xgps_h($sourceName)?> · 当前检测结果</h3>
+<p class="xs-muted">按所选源统计，涉及 <b><?=$summary['apps']?></b> 个应用，其中 <b><?=$summary['affected']?></b> 个有异常链接。仅统计上游仍有、已订阅且允许检测的当前地址，每个来源条目计一次。</p></div>
+<a class="xs-link" href="<?=xgps_h(xgps_link($view))?>#xm-current">刷新统计</a></div>
+<div class="xm-current">
+<?php foreach(['current'=>$summary['causes']['current']]+$summary['stats'] as $kind=>$count):
+    [$caption,$tone]=$map[$kind]??['全部链接',''];
+    $dest=in_array($kind,['current','ok'],true)?'aggregate':'issues'; ?>
+<a href="<?=xgps_h(xgps_link($view,['cause'=>$kind,'tab'=>$dest,'q'=>'','page'=>1]))?>#xm-current" class="<?=$tone?>" <?=$view['cause']===$kind && $view['tab']===$dest?'aria-current="true"':''?>><?=$caption?><b><?=$count?></b></a>
+<?php endforeach; ?>
+</div>
+<div class="xs-head"><div><h3><?=$issue?'异常应用':'应用与来源'?> <span class="xm-pill"><?=count($rows)?> 个应用</span></h3>
+<p class="xs-muted"><?=$issue?'含异常链接、待检测、上游缺失和关联问题。':'全站共 '.$plan['totals']['groups'].' 个聚合应用，'.$plan['totals']['duplicates'].' 个有多个来源。'?>展开可管理匹配的来源。</p></div>
 <?php if($cfg['enabled'] && $cfg['checks']): ?>
-<form method="post" action="subscriptions.php"><?php xgps_form_fields('multi_due',$view); ?><button class="btn btn-secondary">检测到期链接 · 最多 <?=$cfg['batch']?> 项</button></form>
+<form method="post" action="subscriptions.php"><?php xgps_form_fields('multi_due',$view); ?><button class="btn btn-secondary">全站到期检测 · 最多 <?=$reviewLimit?> 个地址</button></form>
 <?php endif; ?></div>
-<form class="xs-searchline" action="subscriptions.php" method="get"><input type="hidden" name="tab" value="<?=$view['tab']?>"><input type="search" placeholder="搜索应用名称、ID、来源或异常原因" name="q" aria-label="搜索聚合应用" value="<?=xgps_h($view['q'])?>"><button type="submit" class="btn btn-primary">查询</button><?php xgps_page_size($view); ?></form>
+<form class="xm-query" action="subscriptions.php#xm-current" method="get">
+<?php xgps_hidden('tab',$view['tab']); ?>
+<select name="src" aria-label="按订阅源筛选"><option value="">全部订阅源</option>
+<?php if($view['src'] && !isset($plan['sources'][$view['src']])): ?><option value="<?=$view['src']?>" selected>来源已移除</option><?php endif; ?>
+<?php foreach($plan['sources'] as $s): ?><option value="<?=(int)$s['id']?>" <?=$view['src']===(int)$s['id']?'selected':''?>><?=xgps_h($s['name'])?></option><?php endforeach; ?>
+</select>
+<select name="cause" aria-label="筛选原因或状态"><option value=""><?=$issue?'全部异常原因':'全部检测状态'?></option>
+<?php foreach(xgps_probe_filters($view['tab']) as $kind=>$text): ?>
+<option value="<?=xgps_h($kind)?>" <?=$view['cause']===$kind?'selected':''?>><?=xgps_h($text)?><?=isset($summary['causes'][$kind])?'（'.$summary['causes'][$kind].'）':''?></option>
+<?php endforeach; ?></select>
+<input type="search" placeholder="应用名称、ID、标识或异常原因" name="q" aria-label="搜索聚合应用" value="<?=xgps_h($view['q'])?>"><button type="submit" class="btn btn-primary">查询</button>
+<a class="xs-link" href="<?=xgps_h(xgps_link(['tab'=>$view['tab'],'per_page'=>$view['per_page']]))?>#xm-current">重置</a>
+<?php xgps_page_size($view); ?></form>
 <?php if($cfg['enabled'] && $part):?>
-<form method="post" action="subscriptions.php" class="xm-toolbar" id="xm-batch" onsubmit="return !['hide','exclude'].includes(this.op.value) || confirm('确认对勾选的来源执行此操作？本地记录将保留。')">
+<form method="post" action="subscriptions.php" class="xm-toolbar" id="xm-batch" data-limit="<?=$reviewLimit?>" onsubmit="return event.submitter?.value==='probe_review' || !['hide','exclude'].includes(this.manage.value) || confirm('确认对勾选的来源执行此操作？本地记录将保留。')">
 <?php xgps_form_fields('multi_decide',$view);xgps_hidden('confirm','1'); ?>
-<select name="op" aria-label="批量操作"><option value="select">按策略重新选源</option><option value="recheck">重新检测所选来源</option><option value="show">恢复已验证的自动下架应用</option><option value="hide">手动下架应用</option><option value="exclude">解除所选来源订阅</option><?php if(is_file(__DIR__.'/../includes/xgp-bulk-apps.php')): ?><option value="review_delete">前往应用管理确认删除</option><?php endif; ?></select>
-<button class="xm-link">批量执行</button><span class="xs-muted">在展开的来源中勾选，单次最多 100 项。</span>
+<label hidden data-page-pick><input type="checkbox" class="xs-check">全选本页可复查项</label>
+<button type="button" hidden data-batch-pick class="xm-link">选择一批</button>
+<button type="button" hidden data-clear-pick class="xm-link">清空</button>
+<?php if($cfg['checks']): ?><button class="btn btn-primary" name="op" value="probe_review">复查所选</button><?php endif; ?>
+<span class="xs-muted" data-batch-count aria-live="polite">复查每批最多 <?=$reviewLimit?> 项，仅更新检测结果。</span>
+<div class="xm-manage"><select name="manage" aria-label="其他批量操作"><option value="">其他批量操作</option><option value="select">按策略重新选源</option><option value="show">恢复已验证的自动下架应用</option><option value="hide">手动下架应用</option><option value="exclude">解除所选来源订阅</option><?php if(is_file(__DIR__.'/../includes/xgp-bulk-apps.php')): ?><option value="review_delete">前往应用管理确认删除</option><?php endif; ?></select>
+<button class="xm-link" name="op" value="manage">执行</button></div>
 </form>
 <?php endif; ?>
 <?php if(!$part): ?><div class="xs-empty"><?=$issue?'没有匹配的异常记录':'未找到匹配的已订阅应用'?></div><?php endif; ?>
-<?php foreach($part as $g):
+<?php foreach($part as $groupKey=>$members):
+    $g=$plan['groups'][$groupKey];
     $live=$g['items'][$g['active']]??null;
-    $first=reset($g['items']);
+    $first=reset($members);
     $preview=$g['best']?$g['items'][$g['best']]:null;
+    $alerts=[];
+    foreach($members as $item)if($item['present'] && $item['probe'] && in_array($item['health'],['missing','uncertain','retry'],true))$alerts[$item['probe_label']]=true;
 ?>
 <details class="xm-group" <?=$issue && count($part)<8?'open':''?>>
 <summary>
@@ -257,28 +387,36 @@ function xgps_multi_groups(array $view,array $cfg,array $plan):void {
 <div class="xm-wrapword"><?=xgps_h($g['version']?:'—')?><small><?=xgps_h($live['source']??'尚未选源')?></small></div>
 <div><?=$g['ready']?> / <?=count($g['items'])?> 可选<small><?=$g['pin']?'锁定来源':'按策略选择'?></small></div>
 <div class="xm-wrapword"><span class="xm-pill <?=$g['issue']?'warn':'on'?>"><?=xgps_h($g['conflict']?'待确认':($g['hidden']?'自动下架':($g['issue']?'需关注':'正常')))?></span>
+<?php if($alerts): ?><small class="xm-cause"><?=xgps_h(implode(' · ',array_keys($alerts)))?></small><?php endif; ?>
 <?php if($preview && $preview['id']!=$g['active']): ?><small>建议：<?=xgps_h($preview['source'])?></small><?php endif; ?></div>
 </summary>
-<?php if($g['issue']): ?><span class="xs-issue"><?=xgps_h($g['issue'])?></span><?php endif; ?>
-<?php foreach($g['items'] as $key=>$r):
+<?php if($g['issue'] && !isset($alerts[$g['issue']])): ?><span class="xs-issue">整组提示　<?=xgps_h($g['issue'])?></span><?php endif; ?>
+<?php if(count($members)<count($g['items'])): ?><span class="xs-muted">已按条件隐藏同组其他 <?=count($g['items'])-count($members)?> 个来源。</span><?php endif; ?>
+<?php foreach($members as $key=>$r):
     [$label,$tone]=$map[$r['health']]??['待核实','warn']; ?>
 <div class="xm-row">
 <div class="xm-top"><div class="xm-badges xm-wrapword">
-<label><?php if($cfg['enabled']): ?><input class="xs-check" type="checkbox" name="ids[]" form="xm-batch" value="<?=$key?>"><input type="hidden" form="xm-batch" name="sig[<?=$key?>]" value="<?=$g['signature']?>"><?php endif; ?>
+<label><?php if($cfg['enabled']): ?><input class="xs-check" type="checkbox" name="ids[]" form="xm-batch" value="<?=$key?>" <?=$r['probe'] && $r['present'] && (!$issue || $r['health']!=='ok')?'data-reviewable':''?>><input type="hidden" form="xm-batch" name="sig[<?=$key?>]" value="<?=$g['signature']?>"><?php endif; ?>
 <b><?=xgps_h($r['source'])?></b></label>
 <?php if($g['active']===$key): ?><span class="xm-pill blue">当前使用</span><?php endif; ?>
 <span><?=xgps_h($r['version'])?></span><span class="xs-muted">优先级 <?=$r['priority']?></span>
-<span class="xm-pill <?=$tone?>"><?=$label?><?=$r['probe'] && $r['code']?' · '.$r['code']:''?></span>
+<span class="xm-pill <?=$tone?>"><?=$label?><?=$r['probe'] && $r['code'] && $r['health']!=='uncertain'?' · '.$r['code']:''?></span>
 <?php if(!empty($r['veto'])): ?><span class="xs-issue">与已关闭的来源同址，跳过检测</span><?php endif; ?>
-<?php if($r['reason']): ?><span class="xs-issue"><?=xgps_h($r['reason'])?></span><?php endif; ?>
+<?php if($r['probe'] && $r['present'] && $r['health']==='uncertain'): ?><span class="xs-issue"><?=xgps_h($r['probe_label'])?></span>
+<?php elseif($r['reason']): ?><span class="xs-issue"><?=xgps_h($r['reason'])?></span><?php endif; ?>
 <?php if($g['active']===$key && $g['recoverable']): ?>
 <span class="xm-pill blue">原地址连续正常 <?=$g['recovery']?>/<?=$cfg['recoveries']?><?=$g['recovery']>=$cfg['recoveries']?' · 待同步恢复':''?></span>
 <?php endif; ?>
-</div><span class="xs-muted"><?=$r['probe']?($r['at']?'上次检测 '.date('m-d H:i',$r['at']):'尚未检测'):'本次不请求下载地址'?></span></div>
+</div><div class="xs-muted xm-times"><span><?=$r['probe']?($r['at']?'上次检测 '.date('m-d H:i',$r['at']):'尚未检测'):'本次不请求下载地址'?></span>
+<?php if($r['probe'] && $r['present']): ?>
+<?php if($r['probe_kind']==='bad_escape'): ?><span>等待上游更新地址</span>
+<?php elseif($r['probe_next']): ?><span><?=$r['probe_next']>$now?'最早自动复查 '.date('m-d H:i',$r['probe_next']):'已到复查时间'?></span><?php endif; ?>
+<?php endif; ?></div></div>
 <?php if($cfg['enabled']): ?>
 <form class="xm-ops" method="post" action="subscriptions.php" onsubmit="return !['exclude','separate','link'].includes(event.submitter?.value) || confirm('请核实关联对象，确认执行此操作？')">
 <?php xgps_form_fields('multi_decide',$view);xgps_hidden('ids[]',$key);xgps_hidden("sig[$key]",$g['signature']);xgps_hidden('confirm','1'); ?>
-<?php if($r['probe']): ?><button name="op" value="recheck" class="xm-link">检测此链接</button><?php endif; ?>
+<?php if($r['probe'] && $r['present']): ?><button name="op" value="probe_review" class="xm-link" title="仅更新本条地址的检测结果">单独复查</button>
+<?php elseif($r['probe']): ?><button name="op" value="recheck" class="xm-link">检测原地址并按策略处理</button><?php endif; ?>
 <?php if($g['aid']): ?>
 <?php if($g['pin']===$key): ?><button class="xm-link" name="op" value="unpin">解除锁定</button>
 <?php elseif(!$r['reason']): ?><button class="xm-link" name="op" value="pin"><?=$g['active']===$key?'锁定当前来源':'切换并锁定'?></button><?php endif; ?>
@@ -299,6 +437,49 @@ function xgps_multi_groups(array $view,array $cfg,array $plan):void {
 <datalist id="xm-targets"><?php foreach(array_slice($plan['groups'],0,500) as $g)if($g['aid']): ?><option value="<?=$g['aid']?>"><?=xgps_h($g['name'])?></option><?php endif; ?></datalist>
 <?php xgps_multi_pages($view,$offset+$view['per_page']<count($rows)); ?>
 </section>
+<script>
+(() => {
+    const form=document.getElementById('xm-batch');
+    if(!form)return;
+    const boxes=Array.from(document.querySelectorAll('input[type=checkbox][form=xm-batch]')),
+        eligible=boxes.filter(box=>box.hasAttribute('data-reviewable')),
+        pick=form.querySelector('[data-page-pick]'), all=pick.querySelector('input'),
+        batch=form.querySelector('[data-batch-pick]'), clear=form.querySelector('[data-clear-pick]'),
+        review=form.querySelector('button[value=probe_review]'), manage=form.querySelector('button[value=manage]'),
+        label=form.querySelector('[data-batch-count]'), limit=Number(form.dataset.limit);
+    pick.hidden=!eligible.length;
+    batch.hidden=eligible.length<=limit;
+    batch.textContent='选前 '+limit+' 项';
+    function update(){
+        const count=boxes.filter(box=>box.checked).length, valid=eligible.filter(box=>box.checked).length;
+        all.checked=valid>0 && valid===eligible.length;
+        all.indeterminate=valid>0 && !all.checked;
+        clear.hidden=!count;
+        manage.disabled=!count || count>100 || !form.elements.manage.value;
+        if(review)review.disabled=!count || valid!==count || count>limit;
+        const note=count>100?'其他操作每批最多 100 项':!review?'检测已关闭':
+            valid!==count?'含不参与批量复查的来源':count>limit?'复查每批最多 '+limit+' 项，请分批选择':
+            '每批最多复查 '+limit+' 项，仅更新检测结果';
+        label.textContent=(count?'已选 '+count+' 项 · ':'')+note;
+    }
+    function select(items){
+        const included=new Set(items);
+        boxes.forEach(box=>{box.checked=included.has(box);});
+        update();
+    }
+    all.addEventListener('change',()=>select(all.checked?eligible:[]));
+    batch.addEventListener('click',()=>select(eligible.slice(0,limit)));
+    clear.addEventListener('click',()=>select([]));
+    boxes.forEach(box=>box.addEventListener('change',update));
+    form.elements.manage.addEventListener('change',update);
+    form.addEventListener('submit',e=>{
+        if(e.defaultPrevented)return;
+        // Avoid sending a signature for every unselected sibling on a large page.
+        boxes.forEach(box=>{box.nextElementSibling.disabled=!box.checked;});
+    });
+    update();
+})();
+</script>
 <?php }
 
 require_once __DIR__.'/subscriptions-cdn.php';

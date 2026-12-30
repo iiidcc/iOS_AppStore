@@ -2,9 +2,13 @@
 // Included after checkAdminLogin(). Only the existing CSRF-checked POST handler may start work.
 if(!function_exists('xgps_form_fields')){http_response_code(404);exit;}
 
-function xgps_scan_current():?array {
+function xgps_scan_current(?bool &$persistent=null):?array {
     global $engine;
-    if($engine && ($saved=$engine->multiTask()))return $saved;
+    $persistent=false;
+    if($engine && ($saved=$engine->multiTask())){
+        $persistent=true;
+        return $saved;
+    }
     $run=$_SESSION['xgp_link_scan']??null;
     if(!$run || $run['at']<time()-3600){
         unset($_SESSION['xgp_link_scan']);
@@ -14,13 +18,13 @@ function xgps_scan_current():?array {
 }
 function xgps_scan_summary(?array $run):?array {
     if(!$run)return null;
-    $keys=['scope','sid','total','done','ok','missing','retry','uncertain','skipped','finished','stopped','created','updated','switched','restored','conflicts'];
+    $keys=['scope','sid','total','done','ok','missing','retry','uncertain','skipped','finished','stopped','created','updated','switched','restored','conflicts','replacements'];
     return ['id'=>$run['id'],'seq'=>$run['seq'],'state'=>$run['state'],'background'=>$run['background']??false,'error'=>$run['error']??'']
         +array_intersect_key($run['job'],array_flip($keys));
 }
 function xgps_scan_request($engine,bool $installed):void {
     header('Content-Type: application/json; charset=UTF-8');
-    $run=xgps_scan_current();
+    $run=xgps_scan_current($persistent);
     try{
         if(!$installed)throw new XgpsFormException('请先启用订阅源管理。');
         $cmd=xgps_scalar($_POST,'command');
@@ -28,7 +32,7 @@ function xgps_scan_request($engine,bool $installed):void {
             $run=$engine->startMultiTask(xgps_scalar($_POST,'scope'),xgps_id($_POST['source_id']??0));
             unset($_SESSION['xgp_link_scan']);
         }else{
-            if(!$engine->multiTask() && $run && $cmd!=='status'){
+            if($cmd!=='status' && $run && !$persistent){
                 if(!hash_equals($run['id'],xgps_scalar($_POST,'run_id')))throw new XgpsFormException('任务已变化，请刷新后查看。');
                 $run=$engine->adoptMultiTask($run);unset($_SESSION['xgp_link_scan']);
             }
@@ -36,12 +40,15 @@ function xgps_scan_request($engine,bool $installed):void {
             if(in_array($cmd,['pause','resume','cancel'],true))$run=$engine->controlMultiTask(xgps_scalar($_POST,'run_id'),$cmd);
             elseif(!in_array($cmd,['step','status'],true))throw new XgpsFormException('无效的任务操作。');
         }
-        if($cmd!=='status' && $run && $run['state']==='active'){
+        // Browser polls use 'step'. A live CLI heartbeat already owns the
+        // work. Never deserialize the queue again just to render this snapshot.
+        $poll=$cmd==='status' || ($cmd==='step' && $persistent && !empty($run['background']));
+        if(!$poll && $run && $run['state']==='active'){
             // Native worker when supported, bounded browser fallback otherwise.
             // The task lease prevents overlap with the resident CLI consumer.
             if(!$engine->kickMultiWorker())$engine->workMultiTask(0);
         }
-        $run=$engine->multiTask()??$run;
+        if(!$poll)$run=$engine->multiTask()??$run;
         echo json_encode(['progress'=>xgps_scan_summary($run)],JSON_THROW_ON_ERROR);
     }catch(Throwable $e){
         http_response_code(409);
@@ -88,9 +95,9 @@ function xgps_scan_panel(array $view,array $cfg,array $sources):void {
 </style>
 <section id="xl-panel" class="xs-panel xl-panel" data-csrf="<?=xgps_h($_SESSION['csrf_token'])?>" data-progress="<?=xgps_h(json_encode($summary))?>">
 <div class="xl-title"><div>
-<h3>自动检测与入库 <span class="xm-pill <?=$reason?'':'on'?>"><?=$reason?'未开启':$active.' 个源可检测'?></span></h3>
+<h3>全站检测与入库 <span class="xm-pill <?=$reason?'':'on'?>"><?=$reason?'未开启':$active.' 个源可检测'?></span></h3>
 <p class="xs-muted"><?php if($reason): ?><?=xgps_h($reason)?> · <a class="xs-link" href="?tab=multi&amp;per_page=<?=$size?>">前往设置 →</a>
-<?php else: ?>保存订阅后自动分批检测，通过的应用逐批聚合入库。异常和冲突保留待处理，人工禁用的应用不自动上架。<?php endif; ?></p>
+<?php else: ?>新增订阅和已上架应用的换址会自动分批检测。新地址通过后才替换原地址，手动禁用的应用不自动上架。<?php endif; ?></p>
 </div>
 <div class="xl-commands">
 <?php foreach(['all'=>'一键检测全部','issues'=>'仅检测异常','pending'=>'检测剩余链接'] as $mode=>$title): ?>
@@ -102,9 +109,11 @@ function xgps_scan_panel(array $view,array $cfg,array $sources):void {
 <div class="xl-status"><strong id="xl-label" role="status"></strong><div class="xl-commands">
 <button type="button" id="xl-pause" class="xm-link">暂停检测</button>
 <button type="button" id="xl-cancel" class="xm-link">取消检测</button>
-<a class="xs-link" href="?tab=issues&amp;per_page=<?=$size?>">查看异常 →</a>
+<a class="xs-link" href="?tab=issues&amp;per_page=<?=$size?>#xm-current">查看当前异常 →</a>
 </div></div>
 <progress id="xl-progress" max="100" value="0" aria-label="下载地址检测进度"></progress>
+<p class="xs-muted" id="xl-split" hidden>本轮范围　新增订阅 <b data-stat="newItems">0</b> 项 · 已上架换址 <b data-stat="replacements">0</b> 项</p>
+<p class="xs-muted">以下为本次任务累计处理次数。同一应用可能重复计入，当前结果请查看「异常应用」。</p>
 <div class="xl-counts"><?php foreach(['ok'=>'正常','missing'=>'已失效','retry'=>'待复查','uncertain'=>'待核实','skipped'=>'已跳过'] as $k=>$title): ?>
 <span><?=$title?><b data-stat="<?=$k?>">0</b></span><?php endforeach; ?></div>
 <p class="xs-muted">本次入库：新增 <b data-stat="created">0</b> · 更新 <b data-stat="updated">0</b> · 恢复上架 <b data-stat="restored">0</b> · 关联冲突 <b data-stat="conflicts">0</b></p>
@@ -132,6 +141,8 @@ document.addEventListener('DOMContentLoaded',function(){
         const percent=task.total?Math.floor(task.done*1000/task.total)/10:100;
         label.textContent=title+' · '+status+'　'+task.done+' / '+task.total+'（'+percent+'%）';
         bar.value=percent;
+        document.getElementById('xl-split').hidden=task.scope!=='selected'||typeof task.replacements!=='number';
+        task.newItems=Math.max(0,task.total-(task.replacements||0));
         panel.querySelectorAll('[data-stat]').forEach(n=>n.textContent=task[n.dataset.stat]||0);
         pause.hidden=cancel.hidden=!active;
         pause.disabled=cancel.disabled=!!pending;

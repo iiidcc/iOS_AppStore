@@ -61,6 +61,7 @@ trait XgpMultiSource {
     }
     public function saveMultiSettings(array $values,?int $revision=null):void {
         $this->ensureMulti();
+        $this->prepareProbeNotes();
         $this->tx(function()use($values,$revision){
             $o=$this->multiSettings();
             if($revision!==null && $revision!==$o['revision'])$this->error('设置已变更，请刷新后再保存');
@@ -114,6 +115,14 @@ trait XgpMultiSource {
         $take=$limit+1;
         return $this->hasMulti()?$this->all("SELECT stamp,detail FROM {$this->mt('log')} ORDER BY id DESC LIMIT $take OFFSET $skip"):[];
     }
+    private function scanSources():array {
+        // The scan needs routing and identity, never the per-application price list.
+        $rows=$this->all("SELECT s.id,s.name,s.url,s.enabled,s.revision,COALESCE(m.priority,50) AS priority,
+            CASE WHEN m.probe IN (1,2) THEN 1 ELSE 0 END AS probe,
+            CASE WHEN m.probe=2 THEN 1 ELSE 0 END AS probe_cdn
+            FROM {$this->sourcesTable} s LEFT JOIN {$this->mt('sources')} m ON m.source_id=s.id ORDER BY s.id");
+        return array_column($rows,null,'id');
+    }
     public function multiSources():array {
         $custom=$this->hasMulti()?array_column($this->all("SELECT * FROM {$this->mt('sources')}"),null,'source_id'):[];
         $sources=[];
@@ -161,6 +170,7 @@ trait XgpMultiSource {
         if(!$this->hasMulti())return;
         $sub="SELECT id FROM {$this->itemTable} WHERE source_id=?";
         foreach(['links','probes'] as $table)$this->query("DELETE FROM {$this->mt($table)} WHERE item_id IN ($sub)",[$sid]);
+        if($this->hasProbeNotes())$this->query("DELETE FROM {$this->mt('notes')} WHERE item_id IN ($sub)",[$sid]);
         $this->query("DELETE FROM {$this->mt('sources')} WHERE source_id=?",[$sid]);
         $this->query("UPDATE {$this->mt('apps')} SET active_item=0,active_url_hash='' WHERE active_item IN ($sub)",[$sid]);
         $this->query("UPDATE {$this->mt('apps')} SET locked_item=0 WHERE locked_item IN ($sub)",[$sid]);
@@ -199,19 +209,37 @@ trait XgpMultiSource {
         }
     }
 
+    // During a full pass the PDO buffer can dwarf the useful data. Always
+    // release the cursor and restore the caller's mode, including on bad JSON.
+    // Consumers must finish streaming before running another SQL statement.
+    private function scanRows(string $sql):Generator {
+        if($this->mysql){
+            $attr=defined('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY')?constant('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY'):PDO::MYSQL_ATTR_USE_BUFFERED_QUERY;
+            $buffered=$this->db->getAttribute($attr);
+            if($buffered)$this->db->setAttribute($attr,false);
+        }
+        try{
+            $q=$this->query($sql);
+            try{while($row=$q->fetch(PDO::FETCH_ASSOC))yield $row;}
+            finally{$q->closeCursor();}
+        }finally{
+            if($this->mysql && $buffered)$this->db->setAttribute($attr,true);
+        }
+    }
     /**
      * A link is a candidate, not ownership of the published row. Keep the old
      * unique local_app_id anchor intact for pricing and pre-upgrade sites.
      */
-    private function multiRows(array $cfg,array $sources,bool $forProbe=false):array {
+    private function multiItemRows(array $cfg,array $sources,bool $forProbe,?array $ids):Generator {
         $routes=$this->probeCdnRules($sources);
         $linked=$this->hasMulti();
         $fields=$linked?"l.app_id,l.mode,l.misses":"NULL AS app_id,NULL AS mode,0 AS misses";
         $join=$linked?"LEFT JOIN {$this->mt('links')} l ON i.id=l.item_id":'';
         $detail=$forProbe?'':'i.bundle,i.name,i.version,i.state,i.issue,';
-        $q=$this->query("SELECT i.id,i.source_id,{$detail}i.present,i.local_app_id,i.payload,$fields FROM {$this->itemTable} i $join WHERE i.state='subscribed' ORDER BY i.id");
-        $items=[];
-        while($r=$q->fetch(PDO::FETCH_ASSOC)){
+        if($ids===[])return;
+        $filter=$ids===null?'':' AND i.id IN ('.implode(',',array_map('intval',$ids)).')';
+        $sql="SELECT i.id,i.source_id,{$detail}i.present,i.local_app_id,i.payload,$fields FROM {$this->itemTable} i $join WHERE i.state='subscribed'$filter ORDER BY i.id";
+        foreach($this->scanRows($sql) as $r){
             $id=(int)$r['id'];$sid=(int)$r['source_id'];
             $s=$sources[$sid]??null;
             if(!$s)continue;
@@ -223,7 +251,7 @@ trait XgpMultiSource {
             $r['probe_url']=$probeUrl;
             if($forProbe){
                 // Keep the full set of destinations for the shared-URL veto, not the full catalog.
-                $items[$id]=['id'=>$id,'source_id'=>$sid,'url'=>$r['url'],'hash'=>$r['hash'],'probe_url'=>$probeUrl,
+                yield $id=>['id'=>$id,'source_id'=>$sid,'url'=>$r['url'],'hash'=>$r['hash'],'probe_url'=>$probeUrl,
                     'probe'=>$this->probeEnabled($cfg,$s),'aid'=>(int)($r['local_app_id']?:$r['app_id']),
                     'present'=>(int)$r['present'],'misses'=>(int)$r['misses']];
                 continue;
@@ -244,9 +272,11 @@ trait XgpMultiSource {
                 trim($r['version'])!=='' && !preg_match('/^.{50}/us',$r['version'])?hash('sha256',$r['version']):''
             )):'';
             $r['exact']=($r['bundle'][0]??'@')==='@'?'':$r['bundle'];
-            $items[$id]=$r;
+            yield $id=>$r;
         }
-        return $items;
+    }
+    private function multiRows(array $cfg,array $sources,bool $forProbe=false,?array $ids=null):array {
+        return iterator_to_array($this->multiItemRows($cfg,$sources,$forProbe,$ids));
     }
 
     /** First keep explicit decisions and existing IDs. Then match unowned
@@ -292,10 +322,30 @@ trait XgpMultiSource {
 
     /** Build a deterministic plan from a single snapshot. No network or writes. */
     public function multiCatalog(bool $lock=false,array $focus=[]):array {
-        $cfg=$this->multiSettings();$sources=$this->multiSources();
-        $items=$this->multiRows($cfg,$sources);
+        return $this->multiPlan($lock,$focus,null);
+    }
+    public function multiAdminCatalog():array {
+        return $this->multiPlan(false,[],null,true);
+    }
+    private function multiPlan(bool $lock,array $focus,?array $index,bool $admin=false):array {
+        $visible=$admin?array_flip(['id','source_id','name','version','source','priority','present','local_app_id','probe','veto','namekey','exact',
+            'health','reason','code','at','probe_kind','probe_label','probe_next']):[];
+        $cfg=$this->multiSettings();$sources=$index===null?$this->multiSources():$this->scanSources();
+        $ids=null;
+        if($focus && $index!==null){
+            // Recompute the original two-pass grouping over the entire connected
+            // component. A direct name or bundle match alone misses conflicts.
+            $wanted=$focus;
+            foreach($focus as $id=>$_){
+                $root=$index['root'][$id]??$id;
+                $wanted[$root]=true;
+                foreach($index['members'][$root]??[] as $other)$wanted[$other]=true;
+            }
+            $ids=array_keys($wanted);
+        }
+        $items=$this->multiRows($cfg,$sources,false,$ids);
         $groups=$this->multiGroup($items,$cfg);
-        $veto=[];$recoveryVeto=null;
+        $veto=$index['veto']??[];$recoveryVeto=null;
         foreach($items as $item)if(!$item['probe']){
             $veto[$this->probeKey($item['url'])]=true;
             $veto[$this->probeKey($item['probe_url'])]=true;
@@ -341,7 +391,9 @@ trait XgpMultiSource {
                 if($emptyUrl || ($app && $app['status']==='hidden' && !$m['auto_hidden']))$r['probe']=false;
                 if($r['probe'] && (isset($veto[$this->probeKey($r['url'])]) || isset($veto[$this->probeKey($r['probe_url'])]))){$r['probe']=false;$r['veto']=true;}
                 $probeHash=hash('sha256',$r['probe_url']);
-                $r+=$this->probeState($history,$r,$probeHash,$cfg);
+                $health=$this->probeState($history,$r,$probeHash,$cfg);
+                $r+=$health;
+                if(!$lock)$r+=self::probeDetails($r,$health,$cfg);
                 $published=$active===$key && $app;
                 if($published && !$emptyUrl){
                     $old=$this->probeState($history,$r,$app['bt1a']===$r['url']?$probeHash:hash('sha256',$app['bt1a']),$cfg);
@@ -351,10 +403,11 @@ trait XgpMultiSource {
                 $reason='';
                 if(!$r['enabled'])$reason='源已暂停';
                 elseif(!$r['present'])$reason=$r['misses']>=$cfg['missing']?'上游已移除':'来源缺失 '.$r['misses'].'/'.$cfg['missing'];
+                elseif(!empty($r['veto']) && $published && $app['bt1a']!==$r['url'])$reason='新地址受共享来源检测设置保护';
                 elseif($r['health']==='missing')$reason='链接失效';
                 elseif($r['health']==='pending'){$reason='等待检测';++$totals['pending'];}
                 elseif($r['health']==='retry')$reason='待复查 '.$r['failures'].'/'.$cfg['failures'];
-                elseif($r['health']==='uncertain')$reason='访问待核实';
+                elseif($r['health']==='uncertain')$reason=$r['probe_label']??'访问待核实';
                 $cmp=$app?self::compareRelease($r['version'],$g['version']):0;
                 if(!$reason && $cmp===null)$reason='版本无法比较';
                 if(!$reason && $cmp<0 && !$cfg['downgrade'])$reason='保留较高版本';
@@ -411,6 +464,13 @@ trait XgpMultiSource {
             if($g['issue'])++$totals['alerts'];
             if($g['conflict'])++$totals['conflicts'];
             if(count($g['items'])>1)++$totals['duplicates'];
+            // Each subscription belongs to one group. Release its old URL history
+            // after signing, and never carry transport details into admin markup.
+            foreach($g['items'] as $key=>$member){
+                unset($history[$key]);
+                if($admin)$g['items'][$key]=array_intersect_key($member,$visible);
+            }
+            if($admin)unset($g['meta'],$g['locked'],$g['hide'],$g['change']);
         }
         unset($g);
         return compact('groups','totals','cfg','sources');
@@ -423,14 +483,27 @@ trait XgpMultiSource {
         $this->query("REPLACE INTO {$this->mt('apps')} (app_id,active_item,locked_item,auto_hidden,active_url_hash,identity_key,note) VALUES(?,?,?,?,?,?,?)",
             [$id,$m['active_item'],$m['locked_item'],$m['auto_hidden'],$m['active_url_hash'],$m['identity_key']?:bin2hex(random_bytes(32)),$m['note']]);
     }
-    private function applyMulti(array $only,bool $publishOnly=false):array {
-        $plan=$this->multiCatalog(true,$only);$cfg=$plan['cfg'];
+    private function applyMulti(array $only,bool $publishOnly=false,?array $index=null,array $verifiedChanges=[]):array {
+        $plan=$this->multiPlan(true,$only,$index);$cfg=$plan['cfg'];
         $sum=$this->summary()+['created'=>0,'updated'=>0,'switched'=>0,'hidden'=>0,'restored'=>0,'alerts'=>0];
         if(!$cfg['enabled'])return $sum;
         $writer=null;$rules=[];$hasPrices=$this->hasPrices();
+        $winners=[];
+        if($hasPrices && $only)foreach($plan['groups'] as $group){
+            if($key=$group['best'])$winners[(int)$group['items'][$key]['source_id']][]=(int)$key;
+        }
         foreach($plan['groups'] as $g){
             if($only && !array_intersect_key($g['items'],$only))continue;
             $id=$g['aid'];$m=$g['meta'];$best=$g['best'];$original=$m;
+            // A replacement is authorized for this exact active item only.
+            // Recheck under the publication lock, after the network phase.
+            if($verifiedChanges && array_intersect_key($g['items'],$verifiedChanges)){
+                if(!$id || !$best || !isset($verifiedChanges[$best]) || (int)$m['active_item']!==$best ||
+                    $g['status']!=='normal' || !$g['change'] || !$m['active_url_hash'] ||
+                    $verifiedChanges[$best]!==hash('sha256',$g['items'][$best]['probe_url'])){
+                    ++$sum[$g['conflict']?'conflicts':'skipped'];continue;
+                }
+            }
             // Automatic scan publication never hides applications or publishes
             // an unchecked/uncertain candidate. Scheduled failover is unchanged.
             if($publishOnly && (!$best || $g['conflict'] || $g['items'][$best]['health']!=='ok')){
@@ -467,7 +540,19 @@ trait XgpMultiSource {
             }else{
                 $r=$g['items'][$best];$sid=(int)$r['source_id'];
                 $changed=$g['change'];
-                if($hasPrices && !isset($rules[$sid]))$rules[$sid]=$this->priceRules($sid);
+                // A same-version URL rotation is not a new release. Preserve
+                // the original pricing, metadata, order and update timestamp.
+                if($id && $changed && $r['health']==='ok' && (int)$m['active_item']===$best &&
+                    $g['status']==='normal' && $g['version']===$r['version'] && $m['active_url_hash']!==$r['hash']){
+                    $this->query("UPDATE {$this->appsTable} SET bt1a=? WHERE id=?",[$r['url'],$id]);
+                    $this->query("UPDATE {$this->mt('apps')} SET active_url_hash=? WHERE app_id=? AND active_item=?",[$r['hash'],$id,$best]);
+                    ++$sum['updated'];++$sum['applied'];
+                    continue;
+                }
+                if($hasPrices && !isset($rules[$sid])){
+                    $ids=$winners[$sid]??null;
+                    $rules[$sid]=$this->priceRules($sid,$ids && count($ids)<900?$ids:null);
+                }
                 $rule=$rules[$sid][$best]??null;
                 if(!$id || $changed || ($r['local_app_id'] && $rule)){
                     $payload=$this->value("SELECT payload FROM {$this->itemTable} WHERE id=?",[$best]);
@@ -475,7 +560,7 @@ trait XgpMultiSource {
                     $mode=$rule['pricing']??'inherit';
                     if($mode==='inherit')$mode=$rules[$sid][0]['pricing']??'free';
                     if(!$id){
-                        if(!$writer)$writer=new XgpAppWriter($this->db,$this->appsTable,$this->opts);
+                        if(!$writer)$writer=new XgpAppWriter($this->db,$this->appsTable,$this->opts,true);
                         $result=$writer->createSelected($a,$this->resolveLock($mode,$a),$r['mode']==='separate');
                         if(!$result){
                             ++$sum['conflicts'];
@@ -496,7 +581,7 @@ trait XgpMultiSource {
                                 [$f['nickname'],$f['bt1a'],$f['bt2a'],$a['release_ts']?:time(),$id]);
                             ++$sum['updated'];
                         }
-                        if($rule && $r['local_app_id'] && $g['active']===$best){
+                        if(!isset($verifiedChanges[$best]) && $rule && $r['local_app_id'] && $g['active']===$best){
                             $lock=$this->value("SELECT bt2b FROM {$this->appsTable} WHERE id=?",[$id]);
                             $this->syncPrice($sid,$best,$rule,$mode,$a,['id'=>$id,'created'=>false,'local_lock'=>(string)$lock==='1'?'1':'0']);
                         }
@@ -567,12 +652,13 @@ trait XgpMultiSource {
         });
     }
     /** Revalidate the admin's snapshot before selecting any network targets. */
-    public function reviewMulti(array $keys,array $signatures):array {
+    public function reviewMulti(array $keys,array $signatures,bool $currentOnly=false):array {
         $wanted=array_fill_keys($this->checkedIds($keys),true);
         $selected=[];
-        foreach($this->multiCatalog()['groups'] as $group){
+        foreach($this->multiCatalog(false,$wanted)['groups'] as $group){
             foreach(array_intersect_key($group['items'],$wanted) as $key=>$item){
                 if(!is_string($signatures[$key]??null) || !hash_equals($group['signature'],$signatures[$key]))$this->error('目录已变更，请刷新后重新确认');
+                if($currentOnly && (!$item['present'] || !$item['probe']))$this->error('选择包含已停用、缺失或不允许检测的来源，请重新选择');
                 unset($wanted[$key]);
                 $selected[$group['aid']]=$group['name'];
             }
@@ -608,7 +694,21 @@ trait XgpMultiSource {
         }catch(Throwable $e){$this->multiLog('异常简报未发送，请检查邮件中心设置');return false;}
     }
     /** Empty selection = one scheduled batch. Selection = strictly these items only. */
-    public function runMulti(array $ids=[],bool $manual=false,bool $probe=true):array {
+    public function runMulti(array $ids=[],bool $manual=false,bool $probe=true,?array $review=null):array {
+        if($review!==null){
+            $cfg=$this->multiSettings();
+            if(!$manual || !$ids || !$probe || !$cfg['enabled'] || !$cfg['checks'])$this->error('请开启检测并选择需要复查的来源');
+            $only=array_fill_keys($this->checkedIds($ids),true);
+            if(count($only)>self::probeReviewLimit($cfg))$this->error('选择项超过本批复查上限，请分批提交');
+            $lane=$this->takeJobLock('batch');
+            if($lane===null)$this->error('后台正在处理一批地址，请稍后再复查');
+            try{
+                $this->prepareProbeNotes();
+                $invalid=0;
+                $count=$this->multiCheck($only,true,$review,$invalid);
+                return ['checked'=>$count,'invalid'=>$invalid,'skipped'=>count($only)-$count];
+            }finally{$this->releaseJobLock($lane);}
+        }
         if(!$this->multiSettings()['enabled'])return $this->summary()+['checked'=>0];
         $only=$ids?array_fill_keys($this->checkedIds($ids),true):[];
         if($manual && !$only)$this->error('请先选择需要检测的来源');
@@ -621,6 +721,7 @@ trait XgpMultiSource {
             $p=$this->multiSettings();
             $old=min($before,time()-max($p['hours']*3600,$p['minutes']*60)-86400);
             $this->query("DELETE FROM {$this->mt('probes')} WHERE checked_at<? AND lease<?",[$old,time()]);
+            if($this->hasProbeNotes())$this->query("DELETE FROM {$this->mt('notes')} WHERE checked_at<?",[$old]);
             return $sum;
         });
     }
