@@ -3,11 +3,12 @@ declare(strict_types=1);
 require_once __DIR__.'/normalize.php';
 require_once __DIR__.'/XgpAppWriter.php';
 require_once __DIR__.'/MultiSource.php';
+require_once __DIR__.'/RemovedSources.php';
 
 final class XgpSubscriptionException extends RuntimeException {}
 
 final class XgpSubscriptionEngine {
-    use XgpMultiSource;
+    use XgpMultiSource, XgpRemovedSources;
     private $db, $prefix, $mysql, $sys, $sourcesTable, $itemTable, $appsTable, $opts;
     private $pricesTable, $pricesReady=false;
     private $cdnTable, $cdnReady=false;
@@ -558,38 +559,31 @@ final class XgpSubscriptionEngine {
     public function sourceRemovalImpact(int $sid,int $expectedRevision):array {
         $this->checkedSource($sid,$expectedRevision);
         $counts=$this->query("SELECT COUNT(*) AS items,SUM(CASE WHEN state='subscribed' THEN 1 ELSE 0 END) AS subscribed FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
-        $candidates=[];$otherApps=[];$otherBundles=[];
-        $lock=$this->mysql && $this->db->inTransaction()?' FOR UPDATE':'';
-        $collect=function(array $rows)use(&$candidates){
-            foreach($rows as $row){$id=(int)$row['id'];$candidates[$id]['name']=$row['name'];$candidates[$id]['bundles'][$row['bundle']]=true;}
-        };
-        $collect($this->all("SELECT c.id,c.name,i.bundle FROM {$this->itemTable} i JOIN {$this->appsTable} c ON c.id=i.local_app_id WHERE i.source_id=? AND i.state='subscribed'".$lock,[$sid]));
-        foreach($this->all("SELECT bundle,local_app_id FROM {$this->itemTable} WHERE source_id<>? AND state='subscribed'",[$sid]) as $row){
-            $otherBundles[$row['bundle']]=true;
-            if($row['local_app_id']!==null)$otherApps[(int)$row['local_app_id']]=true;
-        }
-        if($this->hasMulti()){
-            $collect($this->all("SELECT c.id,c.name,i.bundle FROM {$this->itemTable} i JOIN {$this->mt('links')} l ON l.item_id=i.id JOIN {$this->appsTable} c ON c.id=l.app_id WHERE i.source_id=? AND i.state='subscribed'".$lock,[$sid]));
-            foreach($this->all("SELECT l.app_id FROM {$this->mt('links')} l JOIN {$this->itemTable} i ON i.id=l.item_id WHERE i.source_id<>? AND i.state='subscribed' AND l.app_id>0",[$sid]) as $row)$otherApps[(int)$row['app_id']]=true;
-        }
-        ksort($candidates,SORT_NUMERIC);$delete=[];$names=[];$proof=[];$shared=0;
+        [$otherApps,$otherBundles]=$this->sourceReferences($sid);
+        $candidates=$this->removalCandidates($sid);
+        $delete=[];$names=[];$proof=hash_init('sha256');$shared=$protected=0;
         foreach($candidates as $id=>$row){
             $keep=isset($otherApps[$id]) || (bool)array_intersect_key($row['bundles'],$otherBundles);
-            $proof[]=[$id,$row['name'],$keep];
+            hash_update($proof,serialize([$id,$row,$keep]));
             if($keep){++$shared;continue;}
+            if($row['guard']!==''){++$protected;continue;}
             $delete[]=$id;
             if(count($names)<10)$names[]=$row['name'];
         }
         $this->checkedSource($sid,$expectedRevision);
         return ['items'=>(int)$counts['items'],'subscribed'=>(int)$counts['subscribed'],'local_apps'=>count($candidates),
-            'delete_apps'=>count($delete),'shared_apps'=>$shared,'delete_ids'=>$delete,'names'=>$names,
-            'fingerprint'=>hash('sha256',json_encode($proof,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR))];
+            'delete_apps'=>count($delete),'shared_apps'=>$shared,'protected_apps'=>$protected,'delete_ids'=>$delete,'names'=>$names,
+            'fingerprint'=>hash_final($proof)];
     }
-    public function removeSource(int $sid,int $expectedRevision,bool $deleteApps=false,?string $expectedFingerprint=null):array {
-        return $this->tx(function()use($sid,$expectedRevision,$deleteApps,$expectedFingerprint){
+    public function removeSource(int $sid,int $expectedRevision,bool $deleteApps=false,?string $expectedFingerprint=null,bool $includeArchiveId=false):array {
+        if(!$deleteApps){
             $this->checkedSource($sid,$expectedRevision);
+            $this->ensureRemovedSources();
+        }
+        return $this->tx(function()use($sid,$expectedRevision,$deleteApps,$expectedFingerprint,$includeArchiveId){
+            $source=$this->checkedSource($sid,$expectedRevision);
             $row=$this->query("SELECT COUNT(*) AS removed_items, COUNT(local_app_id) AS unlinked_apps FROM {$this->itemTable} WHERE source_id=?",[$sid])->fetch(PDO::FETCH_ASSOC);
-            $impact=null;
+            $impact=null;$archiveId=0;
             if($deleteApps){
                 $impact=$this->sourceRemovalImpact($sid,$expectedRevision);
                 if($expectedFingerprint===null || !hash_equals($impact['fingerprint'],$expectedFingerprint))$this->error('关联应用或共享关系已变化，请重新查看删除影响');
@@ -599,12 +593,8 @@ final class XgpSubscriptionEngine {
                     if(count($rows)!==count($chunk))$this->error('关联应用已变化，请重新查看删除影响');
                 }
                 if(!hash_equals($this->sourceRemovalImpact($sid,$expectedRevision)['fingerprint'],$expectedFingerprint))$this->error('关联应用已变化，请重新查看删除影响');
-                if($impact['delete_ids'])$this->markDeletedInTransaction($impact['delete_ids']);
-                foreach(array_chunk($impact['delete_ids'],200) as $chunk){
-                    $ph=implode(',',array_fill(0,count($chunk),'?'));
-                    if($this->query("DELETE FROM {$this->appsTable} WHERE id IN ($ph)",$chunk)->rowCount()!==count($chunk))$this->error('应用删除未完整执行，本次操作已撤销');
-                }
-            }
+                $this->deleteExclusiveApps($impact['delete_ids']);
+            }else $archiveId=$this->archiveSourceApps($source);
             $this->multiForgetSource($sid);
             $this->saveCdn($sid,self::CDN_DEFAULT);
             $this->saveUdid($sid,self::UDID_DEFAULT);
@@ -612,6 +602,7 @@ final class XgpSubscriptionEngine {
             $this->query("DELETE FROM {$this->itemTable} WHERE source_id=?",[$sid]);
             $this->query("DELETE FROM {$this->sourcesTable} WHERE id=?",[$sid]);
             $result=['removed_items'=>(int)$row['removed_items'],'unlinked_apps'=>(int)$row['unlinked_apps']];
+            if($includeArchiveId)$result['archive_id']=$archiveId;
             if($deleteApps){
                 $result+=['deleted_apps'=>$impact['delete_apps'],'retained_shared'=>$impact['shared_apps']];
                 if($this->hasMulti())$this->multiLog('源 #'.$sid.' 同时删除本地 App '.$impact['delete_apps'].' 项，保留共享 App '.$impact['shared_apps'].' 项');
@@ -750,12 +741,13 @@ final class XgpSubscriptionEngine {
         // Use one inventory for slot resolution and writes. Retain only
         // compact identity/description hashes, not a second copy of the feed.
         $q=$this->query("SELECT id,bundle,name,version,state,present,local_app_id,
-            CASE WHEN bundle LIKE '@%' THEN payload END AS previous
+            CASE WHEN bundle LIKE '@%' OR local_app_id IS NOT NULL THEN payload END AS previous
             FROM {$this->itemTable} WHERE source_id=?",[$sid]);
         $rows=[];
         while($r=$q->fetch(PDO::FETCH_ASSOC)){
             if(isset($r['previous'])){
                 $old=json_decode($r['previous'],true,512,JSON_THROW_ON_ERROR);
+                if(isset($r['local_app_id'],$old['_created_app']))$r['_created_app']=$old['_created_app'];
                 if(isset($r['local_app_id'],$old['description_hash']))$r['description_hash']=$old['description_hash'];
                 if(strpos($r['bundle'],'@name:')===0){
                     // Legacy payloads lost everything beyond the 50-character
@@ -771,6 +763,8 @@ final class XgpSubscriptionEngine {
         return $rows;
     }
     private function itemValues(array $app,?array $old):array {
+        unset($app['_created_app']);
+        if(isset($old['_created_app']))$app['_created_app']=$old['_created_app'];
         if(isset($app['source_key'],$old['description_hash']))$app['description_hash']=$old['description_hash'];
         return [$app['fields']['name'],$app['fields']['nickname'],json_encode($app,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)];
     }
@@ -887,8 +881,10 @@ final class XgpSubscriptionEngine {
                     unset($claimed[$key]);
                 }elseif(isset($result['id'])){
                     $claimed[$key]=$id;$owners[$result['id']]=$id;
-                    if(isset($result['description_hash'])){
-                        $app['description_hash']=$result['description_hash'];
+                    // A single-source match may have adopted an existing, hand-entered application.
+                    if(isset($result['description_hash']) || $row['local_app_id']===null){
+                        if($row['local_app_id']===null)$app['_created_app']=!empty($result['created'])?(int)$result['id']:0;
+                        if(isset($result['description_hash']))$app['description_hash']=$result['description_hash'];
                         $payload=json_encode($app,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
                         $this->query("UPDATE {$this->itemTable} SET local_app_id=?,issue=?,payload=? WHERE id=?",[$result['id'],$result['issue'],$payload,$id]);
                     }else $this->query("UPDATE {$this->itemTable} SET local_app_id=?,issue=? WHERE id=?",[$result['id'],$result['issue'],$id]);

@@ -470,7 +470,9 @@ trait XgpMultiSource {
                             continue;
                         }
                         $id=$result;
-                        $this->query("UPDATE {$this->itemTable} SET local_app_id=? WHERE id=?",[$id,$best]);
+                        $a['_created_app']=$id;
+                        $payload=json_encode($a,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+                        $this->query("UPDATE {$this->itemTable} SET local_app_id=?,payload=? WHERE id=?",[$id,$payload,$best]);
                         $this->syncPrice($sid,$best,$rule,$mode,$a,['id'=>$id,'created'=>true,'local_lock'=>$this->resolveLock($mode,$a)]);
                         ++$sum['created'];
                     }else{

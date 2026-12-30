@@ -55,7 +55,7 @@ function xgps_multi_nav(array $view,array $cfg):void { ?>
 .xm-nav,.xm-band,.xm-top,.xm-list-head{justify-content:space-between}
 .xm-nav,.xm-top,.xm-toolbar,.xm-ops,.xm-band,.xm-list-head,.xm-badges,.xm-checks{flex-wrap:wrap}
 .xm-nav{border-bottom:1px solid #dee6f0;margin-bottom:18px;font-size:14px}
-.xm-tabs{overflow-x:auto;gap:23px}
+.xm-tabs{overflow-x:auto;gap:23px;max-width:100%}
 .xm-tabs a{color:#4a607d;font-weight:600;text-decoration:none;white-space:nowrap;padding:13px 4px;border-bottom:3px solid transparent}
 .xm-tabs a[aria-current]{border-color:#3478ff;color:#135ac4}
 .xm-pill{font-size:12px;line-height:1.55;padding:3px 8px;background:#f0f3f7;border-radius:6px;font-weight:500;display:inline-block;color:#516781;white-space:nowrap}
@@ -100,9 +100,14 @@ function xgps_multi_nav(array $view,array $cfg):void { ?>
 .xm-log,.xm-pair{grid-template-columns:1fr;gap:4px}.xm-group>summary>:first-child{max-width:100%}
 .xm-row .xm-ops{gap:6px}.xm-toolbar .btn{white-space:normal}
 }
+@media(max-width:660px){
+.xm-tabs{display:grid;grid-template-columns:1.05fr 1fr 1.35fr;width:100%;gap:0 6px}
+.xm-tabs a{padding:10px 0;text-align:center}
+}
+@media(max-width:380px){.xm-tabs a{font-size:12px}}
 </style>
 <nav class="xm-nav"><div class="xm-tabs">
-<?php foreach([''=>'订阅源列表','aggregate'=>'应用聚合','issues'=>'异常应用','history'=>'同步记录','multi'=>'同步设置'] as $id=>$title): ?>
+<?php foreach([''=>'订阅源列表','aggregate'=>'应用聚合','issues'=>'异常应用','history'=>'同步记录','multi'=>'同步设置','archive'=>'已删除的订阅源'] as $id=>$title): ?>
 <a href="<?=xgps_h(xgps_link(['tab'=>$id,'per_page'=>$view['per_page']]))?>" <?=$view['tab']===$id?'aria-current="page"':''?>><?=$title?></a>
 <?php endforeach; ?></div>
 <span class="xm-pill <?=$cfg['enabled']?'blue':''?>"><?=$cfg['enabled']?'多源聚合已开启':'沿用原同步方式'?></span></nav>

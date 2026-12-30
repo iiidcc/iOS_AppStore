@@ -25,7 +25,7 @@ function xgps_view(array $input) {
     $search = xgps_scalar($input, 'q');
     $size = xgps_id($input['per_page'] ?? null);
     return [
-        'tab'=>in_array(xgps_scalar($input,'tab'),['aggregate','issues','history','multi'],true)?xgps_scalar($input,'tab'):'',
+        'tab'=>in_array(xgps_scalar($input,'tab'),['aggregate','issues','history','multi','archive'],true)?xgps_scalar($input,'tab'):'',
         'src'=>xgps_id($input['src'] ?? null),
         'state'=>in_array($state, ['pending','subscribed','excluded'], true) ? $state : '',
         'q'=>strlen($search) <= 400 ? $search : '',
@@ -148,6 +148,7 @@ function xgps_take_remove_ticket(int $sid):array {
 
 require_once __DIR__.'/subscriptions-multi.php';
 require_once __DIR__.'/subscriptions-scan.php';
+require_once __DIR__.'/subscriptions-archive.php';
 $sourcePrices=['free'=>'免费 / 未锁定','paid'=>'付费 / 锁定','upstream'=>'跟随上游（首次未标明时免费）'];
 $itemPrices=['inherit'=>'跟随订阅源','free'=>'免费 / 未锁定','paid'=>'付费 / 锁定'];
 $batchPrices=['price_free'=>'free','price_paid'=>'paid','price_inherit'=>'inherit'];
@@ -167,6 +168,10 @@ try {
     $installed = $engine->installed();
     if ($post) {
         $action = xgps_scalar($_POST,'action');
+        if($view['tab']==='archive' || str_starts_with($action,'archive_')){
+            if(!$installed)throw new XgpsFormException('请先启用订阅源管理。');
+            xgps_archive_post($engine,$action,$view);
+        }
         if($action==='cdn_preview')xgps_cdn_preview($engine,$installed,$view);
         if($action==='multi_scan')xgps_scan_request($engine,$installed);
         if ($action === 'enable') {
@@ -251,8 +256,11 @@ try {
             if ($ticket['counts']!==$counts) throw new XgpsFormException('目录或订阅数量已变化，未删除。请重新查看删除影响。');
             $deleteApps=$_POST['delete_subscribed_apps']??'0';
             if(!in_array($deleteApps,['0','1'],true))throw new XgpsFormException('删除应用选项无效，请重新查看删除影响。');
-            $result=$engine->removeSource($sid,$rev,$deleteApps==='1',$ticket['counts']['fingerprint']);
-            $detail=$deleteApps==='1'?'同时删除本地 App '.(int)$result['deleted_apps'].' 项，保留其他源仍在使用的共享 App '.(int)$result['retained_shared'].' 项。':'所有本地应用均保留。';
+            $result=$engine->removeSource($sid,$rev,$deleteApps==='1',$ticket['counts']['fingerprint'],true);
+            if(!empty($result['archive_id'])){
+                xgps_finish(['tab'=>'archive','src'=>(int)$result['archive_id'],'per_page'=>$pageSize],'ok','已删除订阅源「'.$bound['name'].'」，保留所有本地应用。以后可在「已删除的订阅源」中查看这份清单。');
+            }
+            $detail=$deleteApps==='1'?'同时删除本地应用 '.(int)$result['deleted_apps'].' 项，其他应用已保留。':'所有本地应用均保留。';
             xgps_finish(['per_page'=>$pageSize], 'ok','已删除订阅源「'.$bound['name'].'」和 '.(int)$result['removed_items'].' 项源目录记录；'.$detail);
         }
         if ($action === 'refresh') {
@@ -288,6 +296,7 @@ try {
         $ms=$engine->multiSources();
         if($view['tab']==='aggregate'||$view['tab']==='issues'||$view['tab']==='multi')$catalog=$engine->multiCatalog();
         if($view['tab']==='history')$history=$engine->multiHistory($view['page'],$pageSize);
+        if($view['tab']==='archive')$archive=xgps_archive_data($engine,$view);
         if(!$view['tab']){
         if (!$view['src'] && $sources) $view['src']=(int)$sources[0]['id'];
         foreach ($sources as $row) if ((int)$row['id'] === $view['src']) { $source = $row; break; }
@@ -406,7 +415,8 @@ renderHeader('订阅源管理', 'subscriptions');
 <?php elseif($installed && $readError===''): ?>
 <?php xgps_multi_nav($view,$mc);
 if(in_array($view['tab'],['','aggregate','issues'],true))xgps_scan_panel($view,$mc,$ms);
-if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
+if($view['tab']==='archive'): xgps_archive_tab($view,$archive);
+elseif($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <section class="xs-panel xs-source-card">
 <div class="xs-source-title"><h3>我的订阅源</h3><span class="xs-tag"><?= count($sources) ?> 个源</span></div>
 <?php if($sources): ?><nav class="xs-source-list" aria-label="选择订阅源"><?php foreach($sources as $s): ?><a href="<?=xgps_h(xgps_link(['src'=>(int)$s['id'],'per_page'=>$pageSize]))?>" <?= (int)$s['id']===$view['src']?'aria-current="page"':'' ?>><?=xgps_h($s['name'])?><?php if(!(int)$s['enabled']): ?> · 已暂停<?php endif; ?></a><?php endforeach; ?></nav><?php else: ?><p class="xs-muted xs-empty-source">还没有订阅源。添加第一个源后，可以先查看目录，再决定要订阅哪些 App。</p><?php endif; ?>
@@ -453,7 +463,7 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <p class="xs-muted wide" id="xs-url-help">仅限同一源更换地址。按应用标识或源内编号保留已有选择。两者都没有时，名称和版本都相同才沿用。新条目进入待选择，未匹配的旧条目保留，不改动本地应用。</p>
 <div class="wide"><button type="submit" class="btn btn-secondary">验证并修改此源地址</button></div></form>
 <hr class="xs-divider">
-<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">先查看删除影响，再确认是否删除；下一步可选择同时删除此源已订阅的本地 App。默认保留本地 App。</p>
+<h4 class="xs-action-title">删除订阅源</h4><p class="xs-muted">默认保留本地应用。删除后可在「已删除的订阅源」中查看清单，再决定是否清理。下一步可先查看影响。</p>
 <form class="xs-tools" method="post" action="subscriptions.php"><?php xgps_form_fields('remove_prepare',$view); xgps_binding_fields($source); ?>
 <button class="btn xs-danger" type="submit">删除订阅源</button></form>
 <?php else: ?><p class="xs-muted">请先更新订阅引擎，再修改订阅地址或删除源。</p><?php endif; ?>
@@ -463,12 +473,12 @@ if($view['tab']): xgps_multi_tab($view,$mc,$catalog??[],$history??[]); else: ?>
 <h3 id="xs-confirm-title">确认删除「<?=xgps_h($source['name'])?>」？</h3>
 <p class="xs-muted xs-url">当前地址：<?=xgps_h($source['url'])?></p>
 <p>将移除 <strong><?=(int)$removePreview['counts']['items']?></strong> 项源目录记录，其中 <strong><?=(int)$removePreview['counts']['subscribed']?></strong> 项已订阅。删除后，订阅选择不能恢复。</p>
-<p class="xs-muted">已关联本地 App <?=(int)$removePreview['counts']['local_apps']?> 项；可同时删除 <?=(int)$removePreview['counts']['delete_apps']?> 项，其他源仍在订阅或使用的共享 App <?=(int)$removePreview['counts']['shared_apps']?> 项将保留。</p>
+<p class="xs-muted">已关联本地应用 <?=(int)$removePreview['counts']['local_apps']?> 项，可同时清理 <?=(int)$removePreview['counts']['delete_apps']?> 项。将保留其他源仍在使用的共享应用 <?=(int)$removePreview['counts']['shared_apps']?> 项，以及手动添加或关联、已修改或来源不明的应用 <?=(int)($removePreview['counts']['protected_apps']??0)?> 项。</p>
 <?php if($removePreview['counts']['names']): ?><p class="xs-muted">可删除的本地 App：<?=xgps_h(implode('、',$removePreview['counts']['names']))?><?= $removePreview['counts']['delete_apps']>10?' 等 '.$removePreview['counts']['delete_apps'].' 项':'' ?>。</p><?php endif; ?>
 <p class="xs-muted">此确认只对当前源及其预览状态有效，5 分钟后失效；目录、应用或共享关系变化后需要重新预览。取消不会更改任何数据。</p>
 <form class="xs-form" method="post" action="subscriptions.php"><?php xgps_form_fields('',$view); xgps_binding_fields($source); xgps_hidden('remove_ticket',$removePreview['token']); ?>
-<label class="xs-enable wide"><input class="xs-check" type="checkbox" name="delete_subscribed_apps" value="1" data-remove-apps data-delete-count="<?=(int)$removePreview['counts']['delete_apps']?>" <?= !$removePreview['counts']['delete_apps']?'disabled':'' ?>>同时删除此源已订阅且未被其他源使用的本地 App（<?=(int)$removePreview['counts']['delete_apps']?> 项）</label>
-<p class="xs-muted wide" data-remove-warning>未勾选时保留所有本地 App；勾选后会从应用库永久删除上述 App，不能通过取消订阅恢复。</p>
+<label class="xs-enable wide"><input class="xs-check" type="checkbox" name="delete_subscribed_apps" value="1" data-remove-apps data-delete-count="<?=(int)$removePreview['counts']['delete_apps']?>" <?= !$removePreview['counts']['delete_apps']?'disabled':'' ?>>同时删除此源可清理的独有应用（<?=(int)$removePreview['counts']['delete_apps']?> 项）</label>
+<p class="xs-muted wide" data-remove-warning><?php if($removePreview['counts']['local_apps']): ?>不勾选将保留本地应用，关联清单可在「已删除的订阅源」中查看。<?php if($removePreview['counts']['delete_apps']): ?>勾选后将永久删除上述可清理的应用，无法撤销。<?php endif; ?><?php else: ?>此源没有已订阅且关联的本地应用，删除后不会生成清单。<?php endif; ?></p>
 <div class="xs-row wide"><button class="btn btn-secondary" type="submit" name="action" value="remove_cancel">取消，保留订阅源</button>
 <button class="btn xs-confirm" type="submit" name="action" value="remove_confirm" data-remove-confirm>确认删除此订阅源</button></div></form>
 </section><?php endif; ?>
@@ -610,7 +620,7 @@ else echo xgps_h($item['bundle']);
         function updateRemoval(){removeButton.textContent=removeApps.checked?'确认删除源和 '+removeApps.dataset.deleteCount+' 个 App':'确认删除此订阅源，保留 App';}
         removeApps.addEventListener('change',updateRemoval);updateRemoval();
         removeApps.form.addEventListener('submit',function(event){
-            if(event.submitter && event.submitter.value==='remove_confirm' && removeApps.checked && !confirm('将永久删除此订阅源及 '+removeApps.dataset.deleteCount+' 个本地 App。其他源仍使用的共享 App 会保留。确认继续？'))event.preventDefault();
+            if(event.submitter && event.submitter.value==='remove_confirm' && removeApps.checked && !confirm('将永久删除此订阅源及 '+removeApps.dataset.deleteCount+' 个独有应用。共享、手动添加或关联、已修改及来源不明的应用均会保留。确认继续？'))event.preventDefault();
         });
     }
     var form=document.getElementById('xs-items-form'); if(!form)return;
