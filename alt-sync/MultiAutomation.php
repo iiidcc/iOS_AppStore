@@ -19,15 +19,54 @@ trait XgpMultiAutomation {
         return $this->query("SELECT * FROM {$this->mt('task')} WHERE id=1")->fetch(PDO::FETCH_ASSOC)?:null;
     }
     public function multiTask():?array {
+        return $this->readMultiTask();
+    }
+    private function readMultiTask(?string &$previous=null):?array {
         $row=$this->taskRow();
         if(!$row)return null;
-        $run=json_decode($row['payload'],true,512,JSON_THROW_ON_ERROR);
+        $previous=$row['payload'];
+        $run=json_decode($previous,true,512,JSON_THROW_ON_ERROR);
         $run['background']=(int)$row['watch_until']>time();
         return $run;
     }
-    private function writeMultiTask(array $run):void {
+    /** The UI and old workers still see an ordinary complete JSON document.
+     * Copy only an exact, unchanged span from the locked row. Queue hashes and
+     * item IDs are ASCII; the surrounding UTF-8 strings use byte offsets. */
+    private static function checkpointParts(string $old,string $new):?array {
+        if(strlen($new)<4096 || strlen($old)<4096)return null;
+        $a=strpos($old,'"queue":{');$b=strpos($new,'"queue":{');
+        if($a===false || $b===false)return null;
+        $i=strpos($old,'},"started":',$a);$j=strpos($new,'},"started":',$b);
+        if($i===false || $j===false)return null;
+        // Entries may be deferred at the front. Align by the tail, then
+        // allow a bounded number of changed entries without diffing every ID.
+        $common=min($i-$a-9,$j-$b-9);
+        foreach([0,512,2048,8192,32768] as $skip){
+            $length=$common-$skip;
+            if($length<3072)break;
+            $pos=$j-$length;
+            if(ord($new[$pos])>=128)continue;
+            if(substr_compare($old,substr($new,$pos,$length),$i-$length,$length)!==0)continue;
+            return [substr($new,0,$pos),$i-$length,$length,substr($new,$j)];
+        }
+        return null;
+    }
+
+    private function writeMultiTask(array $run,?string $previous=null):void {
         $json=json_encode($run,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
         if(strlen($json)>12000000)$this->error('自动任务过大，请分批提交');
+        // Called only by a claimed worker, inside tx(), after the lease and
+        // revision check. No DDL, relaxed durability, or changes to SQL logging.
+        if($this->mysql && $previous!==null && ($parts=self::checkpointParts($previous,$json))!==null){
+            [$head,$offset,$length,$tail]=$parts;
+            $sql="UPDATE {$this->mt('task')} SET payload=CONCAT(?,SUBSTRING(CAST(payload AS BINARY),?,?),?),revision=?,task_state=? WHERE id=1 AND run_id=? AND revision=? AND SHA2(CAST(payload AS BINARY),256)=?";
+            $args=[$head,$offset+1,$length,$tail,$run['seq'],$run['state'],$run['id'],$run['seq']-1,hash('sha256',$previous)];
+            if($this->query($sql,$args)->rowCount()!==1)
+                $this->error('另一个同步或编辑操作正在进行，请稍后重试');
+            if(!hash_equals(hash('sha256',$json),(string)$this->value("SELECT SHA2(CAST(payload AS BINARY),256) FROM {$this->mt('task')} WHERE id=1")))
+                throw new RuntimeException('自动任务进度校验失败，已回滚');
+            return;
+        }
         $args=[$json,$run['id'],$run['seq'],$run['state']];
         if($this->value("SELECT 1 FROM {$this->mt('task')} WHERE id=1"))$this->query("UPDATE {$this->mt('task')} SET payload=?,run_id=?,revision=?,task_state=? WHERE id=1",$args);
         else $this->query("INSERT INTO {$this->mt('task')}(id,payload,run_id,revision,task_state) VALUES(1,?,?,?,?)",$args);
@@ -201,7 +240,8 @@ trait XgpMultiAutomation {
         });
         if(!$claimed)return false;
         try{
-            $run=$this->multiTask();if(!$run || $run['state']!=='active')return false;
+            $previous=null;
+            $run=$this->readMultiTask($previous);if(!$run || $run['state']!=='active')return false;
             $id=$run['id'];$seq=$run['seq'];
             $fresh=function()use($id,$seq,$token):bool{
                 $row=$this->query("SELECT run_id,revision,task_state,lease_token,lease_until FROM {$this->mt('task')} WHERE id=1")->fetch(PDO::FETCH_ASSOC);
@@ -231,10 +271,10 @@ trait XgpMultiAutomation {
             // If another request owns every URL in this batch, don't busy-loop
             // or rewrite the queue. Leave the original checkpoint for the next run.
             if($run['state']==='active' && $run['job']===$before)return false;
-            return $this->tx(function()use(&$run,$fresh){
+            return $this->tx(function()use(&$run,$fresh,$previous){
                 if(!$fresh())return false;
                 if($run['state']==='done')$this->logMultiScanCompletion($run['job']);
-                $run['seq']++;$run['at']=time();$this->writeMultiTask($run);return true;
+                $run['seq']++;$run['at']=time();$this->writeMultiTask($run,$previous);return true;
             });
         }finally{
             $this->scanRunId=null;
