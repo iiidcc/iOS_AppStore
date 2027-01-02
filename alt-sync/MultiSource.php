@@ -564,7 +564,8 @@ trait XgpMultiSource {
                         $result=$writer->createSelected($a,$this->resolveLock($mode,$a),$r['mode']==='separate');
                         if(!$result){
                             ++$sum['conflicts'];
-                            $this->query("UPDATE {$this->itemTable} SET issue='本地已有同名或同标识应用，请确认关联' WHERE id=?",[$best]);
+                            $notice='本地已有同名或同标识应用，请确认关联';
+                            if($r['issue']!==$notice)$this->query("UPDATE {$this->itemTable} SET issue=? WHERE id=?",[$notice,$best]);
                             continue;
                         }
                         $id=$result;

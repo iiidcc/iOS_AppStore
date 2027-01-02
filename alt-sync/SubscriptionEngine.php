@@ -618,7 +618,7 @@ final class XgpSubscriptionEngine {
             foreach($apps as $bundle=>$a){
                 $args=$this->itemValues($a,$existing[$bundle]??null);
                 if(isset($existing[$bundle])){
-                    $this->query("UPDATE {$this->itemTable} SET name=?,version=?,payload=?,present=1 WHERE id=?",array_merge($args,[$existing[$bundle]['id']]));
+                    $this->updateItemValues($existing[$bundle],$args);
                     unset($existing[$bundle]);++$result['matched'];
                 }else{
                     $this->query("INSERT INTO {$this->itemTable}(name,version,payload,source_id,bundle,state,present) VALUES(?,?,?,?,?,'pending',1)",array_merge($args,[$sid,$bundle]));
@@ -844,13 +844,17 @@ final class XgpSubscriptionEngine {
     }
     private function summary():array {return ['applied'=>0,'conflicts'=>0,'skipped'=>0,'discovered'=>0];}
     private function inventory(int $sid):array {
-        // Use one inventory for slot resolution and writes. Retain only
-        // compact identity/description hashes, not a second copy of the feed.
-        $q=$this->query("SELECT id,bundle,name,version,state,present,local_app_id,
-            CASE WHEN bundle LIKE '@%' OR local_app_id IS NOT NULL THEN payload END AS previous
-            FROM {$this->itemTable} WHERE source_id=?",[$sid]);
+        // Stream the original metadata only when resolving a slot or local link.
+        // For other MySQL rows send a digest instead of the full MEDIUMTEXT.
+        $history="bundle LIKE '@%' OR local_app_id IS NOT NULL";
+        $digest=$this->mysql?'SHA2(CAST(payload AS BINARY),256)':'payload';
+        $sql="SELECT id,bundle,name,version,state,present,local_app_id,
+            CASE WHEN $history THEN payload END AS previous,
+            CASE WHEN NOT ($history) THEN $digest END AS payload_hash
+            FROM {$this->itemTable} WHERE source_id=$sid";
         $rows=[];
-        while($r=$q->fetch(PDO::FETCH_ASSOC)){
+        foreach($this->scanRows($sql) as $r){
+            if(!$this->mysql || isset($r['previous']))$r['payload_hash']=hash('sha256',$r['previous']??$r['payload_hash']);
             if(isset($r['previous'])){
                 $old=json_decode($r['previous'],true,512,JSON_THROW_ON_ERROR);
                 if(isset($r['local_app_id'],$old['_created_app']))$r['_created_app']=$old['_created_app'];
@@ -873,6 +877,16 @@ final class XgpSubscriptionEngine {
         if(isset($old['_created_app']))$app['_created_app']=$old['_created_app'];
         if(isset($app['source_key'],$old['description_hash']))$app['description_hash']=$old['description_hash'];
         return [$app['fields']['name'],$app['fields']['nickname'],json_encode($app,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)];
+    }
+    private function updateItemValues(array $row,array $values):void {
+        [$name,$version,$payload]=$values;
+        if($row['payload_hash']!==hash('sha256',$payload)){
+            $this->query("UPDATE {$this->itemTable} SET name=?,version=?,payload=?,present=1 WHERE id=?",[$name,$version,$payload,$row['id']]);
+        }elseif($row['name']!==$name || $row['version']!==$version){
+            $this->query("UPDATE {$this->itemTable} SET name=?,version=?,present=1 WHERE id=?",[$name,$version,$row['id']]);
+        }elseif((int)$row['present']!==1){
+            $this->query("UPDATE {$this->itemTable} SET present=1 WHERE id=?",[$row['id']]);
+        }
     }
     private function ingest(array $source,array $document,string $initialPolicy='pending'):array {
         $sum=$this->summary(); $sid=(int)$source['id'];
@@ -911,7 +925,7 @@ final class XgpSubscriptionEngine {
             $args=$this->itemValues($a,$existing[$key]??null);
             if(isset($existing[$key])){
                 $r=$existing[$key]; $id=(int)$r['id'];
-                $this->query("UPDATE {$this->itemTable} SET name=?,version=?,payload=?,present=1 WHERE id=?",array_merge($args,[$id]));
+                $this->updateItemValues($r,$args);
                 $state=$r['state']; unset($existing[$key]);
             }else{
                 // An apparent rename or change of identity method needs a
@@ -974,7 +988,7 @@ final class XgpSubscriptionEngine {
         }
         foreach(array_chunk($ids,200) as $chunk){
             $ph=implode(',',array_fill(0,count($chunk),'?'));
-            foreach($this->all("SELECT id,bundle,payload,local_app_id FROM {$this->itemTable} WHERE state='subscribed' AND present=1 AND source_id=? AND id IN ($ph) ORDER BY id",array_merge([$sid],$chunk)) as $row){
+            foreach($this->all("SELECT id,bundle,payload,local_app_id,issue FROM {$this->itemTable} WHERE state='subscribed' AND present=1 AND source_id=? AND id IN ($ph) ORDER BY id",array_merge([$sid],$chunk)) as $row){
                 $id=(int)$row['id']; $key=$row['bundle'];
                 if(isset($claimed[$key]) && $claimed[$key]!==$id)$result=['result'=>'conflicts','issue'=>'同一 Bundle ID 已由其他订阅源管理'];
                 else {
@@ -993,13 +1007,18 @@ final class XgpSubscriptionEngine {
                 }elseif(isset($result['id'])){
                     $claimed[$key]=$id;$owners[$result['id']]=$id;
                     // A single-source match may have adopted an existing, hand-entered application.
+                    $payload=$row['payload'];
                     if(isset($result['description_hash']) || $row['local_app_id']===null){
                         if($row['local_app_id']===null)$app['_created_app']=!empty($result['created'])?(int)$result['id']:0;
                         if(isset($result['description_hash']))$app['description_hash']=$result['description_hash'];
                         $payload=json_encode($app,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+                    }
+                    if($payload!==$row['payload']){
                         $this->query("UPDATE {$this->itemTable} SET local_app_id=?,issue=?,payload=? WHERE id=?",[$result['id'],$result['issue'],$payload,$id]);
-                    }else $this->query("UPDATE {$this->itemTable} SET local_app_id=?,issue=? WHERE id=?",[$result['id'],$result['issue'],$id]);
-                }else $this->query("UPDATE {$this->itemTable} SET issue=? WHERE id=?",[$result['issue'],$id]);
+                    }elseif($row['local_app_id']===null || (int)$row['local_app_id']!==(int)$result['id'] || $row['issue']!==$result['issue']){
+                        $this->query("UPDATE {$this->itemTable} SET local_app_id=?,issue=? WHERE id=?",[$result['id'],$result['issue'],$id]);
+                    }
+                }elseif($row['issue']!==$result['issue'])$this->query("UPDATE {$this->itemTable} SET issue=? WHERE id=?",[$result['issue'],$id]);
             }
         }
     }

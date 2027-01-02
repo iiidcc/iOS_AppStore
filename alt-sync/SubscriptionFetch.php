@@ -50,9 +50,10 @@ function xgpFeedAddresses(string $url):array {
 }
 final class XgpFeedResponse {
     private $body='',$location='',$large=false;
+    private $headers=false,$idleTimeout=false;
     public $lastByte;
     public function bytes():int {return strlen($this->body);}
-    public function open(string $url,string $ip,float $deadline){
+    public function open(string $url,string $ip,float $deadline,bool $alternate=false){
         $host=xgpFeedHost($url);
         $this->lastByte=microtime(true);
         $ms=(int)(1000*($deadline-$this->lastByte));
@@ -66,6 +67,7 @@ final class XgpFeedResponse {
             CURLOPT_RESOLVE=>[$host.':443:'.$ip], CURLOPT_SSL_VERIFYHOST=>2, CURLOPT_SSL_VERIFYPEER=>true,
             CURLOPT_ENCODING=>'', CURLOPT_HTTPHEADER=>['Accept: application/json'], CURLOPT_USERAGENT=>'SoftwareSourceManager/1.0',
             CURLOPT_HEADERFUNCTION=>function($ch,$line){
+                $this->headers=true;
                 if(stripos($line,'Location:')===0)$this->location=trim(substr($line,9));
                 return strlen($line);
             },
@@ -76,15 +78,32 @@ final class XgpFeedResponse {
                 return strlen($part);
             }
         ];
+        // A silent node must not consume the entire direct-feed budget. Once
+        // headers arrive, even a slow download keeps its full original deadline.
+        if($alternate && $ms>=20000){
+            $until=$deadline-12;
+            $opts[CURLOPT_NOPROGRESS]=false;
+            $cb=defined('CURLOPT_XFERINFOFUNCTION')?constant('CURLOPT_XFERINFOFUNCTION'):CURLOPT_PROGRESSFUNCTION;
+            $opts[$cb]=function()use($until):int {
+                if($this->headers || $this->bytes() || microtime(true)<$until)return 0;
+                $this->idleTimeout=true;
+                return 1;
+            };
+        }
         if(defined('CURLOPT_PROTOCOLS_STR'))$opts[constant('CURLOPT_PROTOCOLS_STR')]='https';
         else $opts[CURLOPT_PROTOCOLS]=CURLPROTO_HTTPS;
         if(!curl_setopt_array($ch,$opts))throw new RuntimeException('安全连接设置失败。');
         return $ch;
     }
+    public function silentFailure(int $code,int $errno):bool {
+        return !$code && !$this->headers && !$this->large && !$this->bytes()
+            && ($errno===CURLE_COULDNT_CONNECT || $errno===CURLE_OPERATION_TIMEDOUT
+                || ($this->idleTimeout && $errno===CURLE_ABORTED_BY_CALLBACK));
+    }
     /** A redirect is returned as a string and is validated again at the next hop. */
     public function finish(string $url,int $hop,int $code,int $error){
         if($this->large)throw new XgpFeedLimitException('订阅文件超过 12 MiB，已停止读取。');
-        if($error===CURLE_OPERATION_TIMEDOUT)throw new XgpFeedNetworkException($this->bytes()?'传输超时。':'连接或等待响应超时。');
+        if($error===CURLE_OPERATION_TIMEDOUT || $this->idleTimeout)throw new XgpFeedNetworkException($this->bytes()?'传输超时。':'连接或等待响应超时。');
         if(in_array($error,[CURLE_COULDNT_CONNECT,CURLE_COULDNT_RESOLVE_HOST,CURLE_RECV_ERROR,CURLE_PARTIAL_FILE,CURLE_GOT_NOTHING],true))
             throw new XgpFeedNetworkException($this->bytes()?'文件传输中断。':'订阅服务连接失败。');
         if($error)throw new RuntimeException('HTTPS 连接或证书校验失败。');
@@ -101,17 +120,27 @@ final class XgpFeedResponse {
 }
 
 if(!function_exists('xgpFetchFeed')){
-function xgpFetchFeed(string $url,int $timeout=28):array {
+function xgpFetchFeed(string $url,int $timeout=28,bool $allowAlternate=true):array {
     if(!extension_loaded('curl'))throw new RuntimeException('PHP 缺少 cURL 扩展。');
     $deadline=microtime(true)+min(28,max(1,$timeout));
     for($hop=0;$hop<=3;++$hop){
         $ips=xgpFeedAddresses($url);
-        $response=new XgpFeedResponse();
-        $ch=$response->open($url,$ips[0],$deadline);
-        try{
-            $ok=curl_exec($ch);
-            $value=$response->finish($url,$hop,(int)curl_getinfo($ch,CURLINFO_HTTP_CODE),$ok===false?curl_errno($ch):0);
-        }finally{if(PHP_VERSION_ID<80000)curl_close($ch);unset($ch);}
+        // One serial failover across all redirects, not one per hop. Only
+        // addresses vetted for this exact URL are eligible. Never retry HTTP.
+        do{
+            $ip=array_shift($ips);
+            $alternate=$allowAlternate && !empty($ips);
+            $response=new XgpFeedResponse();
+            $ch=$response->open($url,$ip,$deadline,$alternate);
+            try{
+                $ok=curl_exec($ch);
+                $code=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
+                $errno=$ok===false?curl_errno($ch):0;
+                $retry=$alternate && $response->silentFailure($code,$errno) && microtime(true)+3<$deadline;
+                if(!$retry)$value=$response->finish($url,$hop,$code,$errno);
+            }finally{if(PHP_VERSION_ID<80000)curl_close($ch);unset($ch);}
+            if($retry)$allowAlternate=false;
+        }while($retry);
         if(is_array($value))return $value;
         $url=$value;
     }
@@ -244,10 +273,10 @@ function xgpFetchSmartFeed(string $primary,string $mirror):array {
     }
     // Hosts without curl_multi keep the single-request transport and bounded fallback.
     $start=microtime(true);
-    try{return [xgpFetchFeed($primary,20),false];}
+    try{return [xgpFetchFeed($primary,20,false),false];}
     catch(XgpFeedNetworkException $first){
         $next=microtime(true);
-        try{return [xgpFetchFeed($mirror,25),true];}
+        try{return [xgpFetchFeed($mirror,25,false),true];}
         catch(Throwable $second){
             throw new XgpFeedNetworkException('GitHub 代理'.xgpFeedDiagnostic($first,$next-$start,null)
                 .' jsDelivr 备用线路'.xgpFeedDiagnostic($second,microtime(true)-$next,null));

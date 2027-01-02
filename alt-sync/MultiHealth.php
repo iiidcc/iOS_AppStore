@@ -48,7 +48,8 @@ trait XgpMultiHealth {
         }elseif($code && ($state==='missing' || $state==='retry'))$label.=" · HTTP $code";
         $next=0;
         if($h['at'] && $kind!=='off' && $kind!=='bad_escape'){
-            $next=$h['at']+self::probeInterval(['health'=>$state,'http_code'=>$code,'diagnostic'=>$h['diagnostic']],$cfg,false,false,!empty($r['aid']));
+            $next=$h['at']+self::probeInterval(['health'=>$state,'http_code'=>$code,'diagnostic'=>$h['diagnostic'],
+                'url_hash'=>hash('sha256',$r['probe_url'])],$cfg,false,false,!empty($r['aid']));
         }
         return ['probe_kind'=>$kind,'probe_label'=>$label,'probe_next'=>$next];
     }
@@ -319,7 +320,17 @@ trait XgpMultiHealth {
         // Never shorten a rate limit, even for an explicit retry.
         if($code===429 || preg_match('/_busy$/D',$detail))return $interval;
         if($manual)return 60;
-        if(!$linked && ($prev['health']??'')==='uncertain'){
+        if(!$linked && !$recovering && ($prev['health']??'')==='uncertain'){
+            // A deferred candidate stays uncertain. Keep linked apps and recovery
+            // checks on the configured schedule. New URLs have no matching history.
+            if(in_array($detail,['invalid_url','unsafe_dns'],true))return max(86400,$interval);
+            $seed=(int)hexdec(substr($prev['url_hash']??'0',0,6));
+            if(preg_match('/^http_(?:200|206)_(?:api|html|signature|range)$/D',$detail))
+                return max(21600+$seed%3600,$interval);
+            if($detail==='tls')return max(7200+$seed%3600,$interval);
+            // Spread simultaneous transient failures over subsequent rounds.
+            if(in_array($detail,['redirect','timeout','connect','interrupted'],true))
+                return max(1800+$seed%5400,$interval);
             if(preg_match('/_nofile$/D',$detail))return max(86400,$interval);
             if(in_array($code,[400,401,403],true) || preg_match('/_(?:expired|auth)$/D',$detail))return max(21600,$interval);
         }
@@ -332,12 +343,27 @@ trait XgpMultiHealth {
         if(!$manual && ($prev['health']??'')==='uncertain' && \Xgp\DownloadHealth\hasInvalidEncoding($target['url']))return false;
         return $at+self::probeInterval($prev,$cfg,$manual,!empty($target['recovering']),!empty($target['linked']))<=$now;
     }
+    // A candidate's extended delay is local to that row. A lease, another
+    // job's fresh result, and the ordinary retry/rate limit still apply to
+    // every alias, even one that was not selected for this scan.
+    private function localProbeDelay(array $prev,array $cfg,int $now,bool $manual,array $t):bool {
+        if($manual || !empty($t['linked']) || !empty($t['recovering']) || ($prev['health']??'')!=='uncertain')return false;
+        $t['linked']=true;
+        return $this->probeDue($prev,$cfg,$now,false,$t);
+    }
     /** Called inside the same short transaction as the eligibility check. */
     private function probeClaim(array $target,array $prev,int $now):array {
         $table=$this->mt('probes');
         $id=$target['item'];$hash=$target['hash'];$lease=$now+120;
         if(!$prev)$this->query("INSERT INTO $table(item_id,url_hash) VALUES(?,?)",[$id,$hash]);
         if(!$this->query("UPDATE $table SET lease=? WHERE item_id=? AND url_hash=? AND lease<=?",[$lease,$id,$hash,$now])->rowCount())return [];
+        // A failed HEAD can consume the entire time budget. For an unlinked
+        // candidate retry the same pinned, size-bounded GET used for replacements.
+        if(empty($target['linked']) && empty($target['recovering']) && ($prev['health']??'')==='uncertain'
+            && in_array($prev['diagnostic']??'',['timeout','redirect','http_200_api','http_206_api',
+                'http_200_signature','http_206_signature','http_206_range'],true)){
+            $target['verify_first']=true;
+        }
         return $target+['lease'=>$lease,'failures'=>(int)($prev['failures']??0),'recoveries'=>(int)($prev['recoveries']??0)];
     }
     private function multiCheck(array $only,bool $manual,?array $review=null,?int &$invalid=null):int {
@@ -375,21 +401,26 @@ trait XgpMultiHealth {
         unset($keys);
         $selected=$this->tx(function()use($targets,$cfg,$only,$manual,$fresh,$review,$groups,$ids){
             if(!$fresh())return [];
-            $history=$this->probeHistory($only?array_keys($ids):null);$due=[];$now=time();
+            $history=$this->probeHistory($only?array_keys($ids):null);$due=$postponed=[];$now=time();
             foreach($groups as $digest=>$keys){
                 $oldest=PHP_INT_MAX;
                 foreach((array)$keys as $key){
                     $t=$targets[$key];
                     $prev=$history[$t['item']][$t['hash']]??[];
-                    if(!$this->probeDue($prev,$cfg,$now,$manual,$t))continue 2;
+                    if(!$this->probeDue($prev,$cfg,$now,$manual,$t)){
+                        if(!$this->localProbeDelay($prev,$cfg,$now,$manual,$t))continue 2;
+                        $postponed[$key]=true;
+                        continue;
+                    }
                     $oldest=min($oldest,(int)($prev['checked_at']??0));
                 }
-                $due[$digest]=$oldest;
+                if($oldest!==PHP_INT_MAX)$due[$digest]=$oldest;
             }
             asort($due,SORT_NUMERIC);$take=[];$requests=0;
             foreach($due as $digest=>$at){
                 $primary=null;
                 foreach((array)$groups[$digest] as $key){
+                    if(isset($postponed[$key]))continue;
                     $t=$targets[$key];$id=$t['item'];$h=$t['hash'];
                     if($only && !isset($only[$id]) || ($review!==null && $key<0))continue;
                     $claim=$this->probeClaim($t,$history[$id][$h]??[],$now);
@@ -398,7 +429,7 @@ trait XgpMultiHealth {
                     else $claim['alias']=$primary;
                     $take[$key]=$claim;
                 }
-                if(++$requests>=self::probeReviewLimit($cfg))break;
+                if($primary!==null && ++$requests>=self::probeReviewLimit($cfg))break;
             }
             return $take;
         });
@@ -417,7 +448,7 @@ trait XgpMultiHealth {
         $urls=$verify=[];
         foreach($selected as $key=>$t){
             if(!isset($t['alias']))$urls[$key]=$t['url'];
-            if(!empty($t['replacement']))$verify[$t['alias']??$key]=true;
+            if(!empty($t['replacement']) || !empty($t['verify_first']))$verify[$t['alias']??$key]=true;
         }
         $allowed=function($key,$url)use($urls,$blocked,$fresh){
             return isset($urls[$key]) && !isset($blocked[$this->probeKey($url)]) && $fresh();
@@ -503,6 +534,10 @@ trait XgpMultiHealth {
         $automatic=!empty($job['automatic']);
         $this->logProbeReasons($job['reason_counts']??[],$automatic);
         $kind=$automatic?'自动检测':'手动检测';
+        if($automatic && !empty($job['held'])){
+            $count=array_sum($job['held']);
+            $this->multiLog("本轮暂缓复查 {$count} 项待核实地址，保留原状态，不计入本轮检测结果。");
+        }
         $this->multiLog("{$kind}完成 · 正常 {$job['ok']} · 失效 {$job['missing']} · 待复查 {$job['retry']} · 待核实 {$job['uncertain']} · 跳过 {$job['skipped']}");
     }
 
@@ -576,7 +611,15 @@ trait XgpMultiHealth {
                 if(isset($changes[$id]) && $prev['health']!=='pending' && !isset($carry[$id]))unset($changes[$id]);
                 if($preserve===null || !isset($only[$id]) || isset($preserve[$id]) || !in_array($prev['health'],['uncertain','missing'],true))continue;
                 $t=$targets[$id];
-                if(!$this->probeDue($prev,$cfg,$now,false,$t))unset($targets[$id]);
+                if(!$this->probeDue($prev,$cfg,$now,false,$t)){
+                    // Report postponed addresses separately; never count them as
+                    // checked, successful or removed from the unresolved list.
+                    if($prev['health']==='uncertain'){
+                        $src=$t['source_id'];
+                        $job['held'][$src]=($job['held'][$src]??0)+1;
+                    }
+                    unset($targets[$id]);
+                }
             }
         }
         if($scope==='selected')$job['replacements']=0;
@@ -617,10 +660,14 @@ trait XgpMultiHealth {
             $history=$this->probeHistory(array_keys($ids));
             $take=[];$now=time();
             foreach($matches as $digest=>$group){
-                foreach($group as $t){
+                foreach($group as $key=>$t){
                     $prev=$history[$t['item']][$t['hash']]??[];
                     if($wait && ($prev['lease']??0)>$now){$deferred[$digest]=true;continue 2;}
-                    if(($prev['checked_at']??0)>=$job['started'] || !$this->probeDue($prev,$cfg,$now,empty($job['automatic']),$t))continue 2;
+                    if(($prev['checked_at']??0)>=$job['started'])continue 2;
+                    if(!$this->probeDue($prev,$cfg,$now,empty($job['automatic']),$t)){
+                        if(!$this->localProbeDelay($prev,$cfg,$now,empty($job['automatic']),$t))continue 2;
+                        unset($group[$key]);
+                    }
                 }
                 $primary=null;
                 foreach($chunk[$digest] as $key){

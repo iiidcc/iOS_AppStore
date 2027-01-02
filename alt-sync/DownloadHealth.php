@@ -33,10 +33,10 @@ const REASONS = [
     'multi'=>'并发检查失败', 'html'=>'返回网页', 'api'=>'返回接口数据',
     'bad_escape'=>'地址编码不完整', 'nofile'=>'接口提示文件或路径不存在',
     'auth'=>'接口提示访问受限', 'expired'=>'接口提示链接或授权已过期', 'busy'=>'接口提示请求过频',
-    'short'=>'文件头不足 4 字节', 'signature'=>'压缩包文件头不符', 'unknown'=>'原因未记录',
+    'short'=>'文件头不足 4 字节', 'signature'=>'压缩包文件头不符', 'range'=>'分段响应与文件开头不符', 'unknown'=>'原因未记录',
 ];
 
-const BODY_REASONS = ['html','api','short','signature','nofile','auth','expired','busy'];
+const BODY_REASONS = ['html','api','short','signature','range','nofile','auth','expired','busy'];
 
 function uncertain(string $reason, int $code = 0): array {
     return result('uncertain', $code, REASONS[$reason]);
@@ -79,21 +79,22 @@ function hasInvalidEncoding(string $url): bool {
 // Only inspect known error fields. Never log response text, follow a JSON
 // link, or convert an HTTP 200/206 into a definitive missing-file result.
 function apiReason(array $body): string {
-    $code = $body['code'] ?? $body['status'] ?? null;
+    $code = $body['code'] ?? $body['status'] ?? $body['statusCode'] ?? $body['status_code'] ?? null;
     $code = is_string($code) || is_int($code) ? (string)$code : '';
     $messages = [];
-    foreach (['message','msg','error','error_description','detail'] as $field) {
+    foreach (['message','msg','error','error_description','detail','errmsg','error_msg','errorMessage'] as $field) {
         $value = $body[$field] ?? null;
         if ($field === 'error' && is_array($value)) $value = $value['message'] ?? null;
         if (is_string($value)) $messages[] = $value;
     }
     $text = implode(' ', $messages);
     if ($code === '429' || preg_match('~too many requests|rate limit|请求过于?频繁|访问过于?频繁|请求过频|限流~i', $text)) return 'busy';
-    if (preg_match('~\bexpired\b|过期~i', $text)) return 'expired';
+    if (preg_match('~\b(?:expired|ExpiredToken|RequestExpired)\b|过期|(?:签名|链接|授权)已失效~iu', $text)) return 'expired';
     if ($code === '401' || $code === '403'
-        || preg_match('~unauthorized|forbidden|access denied|permission denied|login required|未授权|需要授权|权限不足|无权限|未激活|未登录|请先?登录|需要登录|无权访问~i', $text)) return 'auth';
+        || preg_match('~unauthorized|forbidden|access ?denied|permission denied|login required|未授权|需要授权|权限不足|无权限|未激活|未登录|请先?登录|需要登录|无权访问~iu', $text)) return 'auth';
     // "User not found" and similar errors are not evidence of a missing file.
     if (preg_match('~\b(?:file|path|object|resource|directory|folder|item)\b.{0,48}?(?:not found|not exist|doesn.t exist|deleted|removed)|no such file~i', $text)
+        || preg_match('~\b(?:NoSuchKey|NoSuchObject|FileNotFound)\b~i', $text)
         || preg_match('~(?:文件|路径|目录|资源|对象).{0,24}?(?:不存在|已删除|已移除|丢失|未找到|已被删除)|(?:找不到|未找到).{0,24}?(?:文件|路径|目录|资源|对象)~u', $text)
         || preg_match('~^\s*(?:404\s*)?(?:not found|不存在|找不到|未找到)\s*[.!。！]?\s*$~iu', $text)) return 'nofile';
     return 'api';
@@ -142,7 +143,7 @@ final class Probe {
     private const MAX_JSON_BYTES = 4096;
     public $url, $deadline;
     private $range = false, $hops = 0;
-    private $location, $type, $length, $attachment, $prefix, $stopped, $responseCode;
+    private $location, $type, $length, $attachment, $prefix, $stopped, $responseCode, $rangeEnd;
 
     public function __construct(string $url, bool $verify = false) {
         $this->url = $url;
@@ -160,8 +161,20 @@ final class Probe {
         return uncertain($this->hops ? 'redirect' : 'bad_escape');
     }
 
+    // Some storage servers return a Location with a raw UTF-8 filename.
+    // Encode path bytes only: never rewrite the authority, query or % escapes.
+    // The caller must check the destination again before resolving any host.
+    public function requestUrl(): string {
+        if (!$this->hops || strlen($this->url) > 2048
+            || !preg_match('~\A(https://[a-z0-9.-]+(?::443)?)(/[^?#]*)(\?[^#]*)?\z~i', $this->url, $parts)
+            || !preg_match('/[ \x80-\xff]/', $parts[2]) || !preg_match('//u', $parts[2])) return $this->url;
+        $path = preg_replace_callback('/[ \x80-\xff]+/', static fn($m) => rawurlencode($m[0]), $parts[2]);
+        return $parts[1].$path.($parts[3] ?? '');
+    }
+
     public function options(int $id, string $host, string $ip, int $ms): array {
-        $this->location = $this->type = $this->prefix = '';
+        $this->location = $this->rangeEnd = null;
+        $this->type = $this->prefix = '';
         $this->length = $this->responseCode = 0;
         $this->attachment = $this->stopped = false;
         $opts = [
@@ -180,12 +193,23 @@ final class Probe {
 
     public function header($ch, string $line): int {
         if (stripos($line, 'HTTP/') === 0) { // discard interim responses (e.g. 103)
-            $this->location = $this->type = '';
+            $this->location = $this->rangeEnd = null;
+            $this->type = '';
             $this->responseCode = (int)substr($line, (int)strpos($line, ' ') + 1);
             $this->length = 0;
             $this->attachment = false;
         } elseif (stripos($line, 'Location:') === 0) {
-            $this->location = trim(substr($line, 9), " \t\r\n");
+            // Never choose between conflicting destinations. A fragment is
+            // local to a browser and must not be sent to the download host.
+            $this->location = $this->location === null
+                ? explode('#', trim(substr($line, 9), " \t\r\n"), 2)[0] : '';
+        } elseif (stripos($line, 'Content-Range:') === 0) {
+            // Absent is tolerated for older CDNs. An explicit partial range
+            // must include bytes 0..3; a ZIP entry elsewhere is not a header.
+            $valid = $this->rangeEnd === null
+                && preg_match('~^bytes[ \t]+0-([0-9]{1,18})/([0-9]{1,18}|\*)$~iD', trim(substr($line, 14)), $m)
+                && (int)$m[1] >= 3 && ($m[2] === '*' || (int)$m[2] > (int)$m[1]);
+            $this->rangeEnd = $valid ? (int)$m[1] : -1;
         } elseif (stripos($line, 'Content-Type:') === 0) {
             $this->type = strtolower(trim(explode(';', substr($line, 13), 2)[0]));
         } elseif (stripos($line, 'Content-Length:') === 0) {
@@ -207,7 +231,7 @@ final class Probe {
             $this->prefix .= substr($part, $used, self::MAX_JSON_BYTES - strlen($this->prefix));
             $size = strlen($this->prefix);
             if ($size < self::MAX_JSON_BYTES && (!$this->length || $size < $this->length)
-                && (!preg_match('/[}\]]\s*\z/', $this->prefix) || !is_array(json_decode($this->prefix, true, 16)))) {
+                && (!preg_match('/[}\]]\s*\z/', $this->prefix) || !is_array(json_decode($this->textPrefix(), true, 16)))) {
                 return strlen($part);
             }
         }
@@ -225,10 +249,16 @@ final class Probe {
         return $origin.($to[0] === '?' ? $path : substr($path, 0, strrpos($path, '/') + 1)).$to;
     }
 
+    // Strip a UTF-8 BOM only for diagnostics. ZIP validation always compares
+    // the original, unmodified response bytes.
+    private function textPrefix(): string {
+        return substr($this->prefix, 0, 3) === "\xEF\xBB\xBF" ? substr($this->prefix, 3) : $this->prefix;
+    }
+
     // Use the same four bytes already checked for ZIP to decide what to retain.
     private function prefixReason(): string {
         if (strlen($this->prefix) < 4) return 'short';
-        $prefix = strtolower(ltrim(substr($this->prefix, 0, 4)));
+        $prefix = strtolower(ltrim(substr($this->textPrefix(), 0, 4)));
         if (in_array($this->type, ['text/html','application/xhtml+xml'], true)
             || preg_match('/^<(?:!do|htm|hea|bod|scr|div|for|tit)/', $prefix)) return 'html';
         if (preg_match('~^(?:application|text)/(?:[\w.-]+\+)?(?:json|xml)$~D', $this->type)
@@ -242,7 +272,7 @@ final class Probe {
             return uncertain(transferReason($error));
         }
         if (in_array($code, [301,302,303,307,308], true)) {
-            if ($this->location === '' || ++$this->hops > 3) return uncertain('redirect', $code);
+            if ($this->location === null || $this->location === '' || ++$this->hops > 3) return uncertain('redirect', $code);
             $this->url = $this->redirect();
             return null;
         }
@@ -257,10 +287,12 @@ final class Probe {
         if ($code === 429) return result('uncertain', $code, '下载站限制请求频率');
         if ($this->range) {
             if ($code === 200 || $code === 206) {
+                if ($code === 206 && $this->rangeEnd !== null && ($this->rangeEnd < 0
+                    || ($this->length && $this->length !== $this->rangeEnd + 1))) return uncertain('range', $code);
                 if ($this->prefix === "PK\x03\x04") return result('ok', $code, '可读取压缩包文件头');
                 $reason = $this->prefixReason();
                 if ($reason === 'api') {
-                    $json = json_decode($this->prefix, true, 16);
+                    $json = json_decode($this->textPrefix(), true, 16);
                     if (is_array($json)) $reason = apiReason($json);
                 }
                 return uncertain($reason, $code);
@@ -301,6 +333,9 @@ function run(array $urls, int $seconds, int $concurrency, callable $allowed, arr
                 unset($queue[$id]);
                 $probe->deadline = $probe->deadline ?? min($until, now() + $seconds);
                 if (!$allowed($id, $probe->url)) continue;
+                $request = $probe->requestUrl();
+                if ($request !== $probe->url && !$allowed($id, $request)) continue;
+                $probe->url = $request;
                 if (hasInvalidEncoding($probe->url)) {
                     $results[$id] = $probe->encodingError();
                     continue;
